@@ -202,6 +202,28 @@ def test_download_token_works_for_the_issued_file(
     assert response.data == b"audio"
 
 
+def test_download_token_expiry_is_absolute_utc(
+    client, auth_headers, test_dir, music_root, app_module
+):
+    from routes import downloads
+
+    song = test_dir / "song.mp3"
+    song.write_bytes(b"audio")
+    token = _download_token(client, auth_headers, _relative(song, music_root))
+    payload = jwt.decode(
+        token, app_module.app.config["SECRET_KEY"], algorithms=["HS256"]
+    )
+
+    # A naive datetime.now() is encoded as if it were UTC, so on a non-UTC host
+    # the link would outlive (or fall short of) the advertised two minutes.
+    remaining = payload["exp"] - datetime.datetime.now(
+        datetime.timezone.utc
+    ).timestamp()
+    assert remaining == pytest.approx(
+        downloads.DOWNLOAD_TOKEN_EXPIRE_SECONDS, abs=5
+    )
+
+
 def test_expired_download_token_is_rejected(client, app_module):
     token = _signed_download_token(
         app_module,

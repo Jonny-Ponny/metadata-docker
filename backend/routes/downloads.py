@@ -120,7 +120,7 @@ def create_download_token():
         'scope': TOKEN_SCOPE_DOWNLOAD,
         'path': path,
         'isFolder': is_folder,
-        'exp': datetime.datetime.now() + datetime.timedelta(seconds=DOWNLOAD_TOKEN_EXPIRE_SECONDS)
+        'exp': datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=DOWNLOAD_TOKEN_EXPIRE_SECONDS)
     }, JWT_SECRET_KEY, algorithm='HS256')
 
     return jsonify({

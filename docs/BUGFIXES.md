@@ -297,6 +297,16 @@ continue` (and keep the directory-level `PermissionError` handling).
       `AUTH_PASSWORD_HASH`, generates a password different from the configured
       plaintext, and logs both the warning and the temporary credentials.
 
+- [x] **B-52 (P2) Download tokens expire at a host-local time treated as UTC.**
+      `create_download_token()` (`routes/downloads.py`) used a naive
+      `datetime.datetime.now()` for `exp`. PyJWT encodes a naive datetime as if
+      it were UTC, so on a non-UTC host the advertised 120 s link lived longer
+      (east of UTC) or was already expired (west of UTC).
+      **Fix:** use `datetime.datetime.now(datetime.timezone.utc)`.
+      **Test:** `test_download_token_expiry_is_absolute_utc` decodes the issued
+      token and asserts `exp` is 120 s from the real UTC now (run under
+      `TZ=America/New_York` to reproduce the old failure).
+
 ## Frontend utilities
 
 - [x] **B-32 (P2) Rounded lyrics timestamps can be written as `[00:60.00]`.**
@@ -648,3 +658,4 @@ silently.
 | B-49 | `frontend/src/__tests__/App.test.js` - `keeps the player usable and Space playing in the lyrics editor` |
 | B-50 | `frontend/src/utils/__tests__/lyrics.utils.test.js` - `moves past a placeholder to the next timed line`   |
 | B-51 | `test_version.py::test_a_prerelease_build_sees_the_final_release`                                                    |
+| B-52 | `test_downloads.py::test_download_token_expiry_is_absolute_utc`                                                      |
