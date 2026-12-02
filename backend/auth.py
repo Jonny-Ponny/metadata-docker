@@ -188,7 +188,7 @@ def login():
     token = jwt.encode({
         'username': AUTH_USERNAME,
         'scope': TOKEN_SCOPE_SESSION,
-        'exp': datetime.datetime.now() + datetime.timedelta(hours=TOKEN_EXPIRE_HOURS)
+        'exp': datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=TOKEN_EXPIRE_HOURS)
     }, JWT_SECRET_KEY, algorithm='HS256')
 
     return jsonify({
