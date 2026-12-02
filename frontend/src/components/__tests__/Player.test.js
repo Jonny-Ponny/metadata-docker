@@ -435,6 +435,77 @@ describe("Player", () => {
     });
   });
 
+  it("requests one stream recovery on an audio error", async () => {
+    const recovery = vi.fn();
+    window.addEventListener("stream-playback-error", recovery);
+    const streamFile = {
+      ...audioFile,
+      url: "/api/audio/stream?token=old",
+      originalName: "Albums/song.mp3",
+      mode: "stream",
+    };
+    const { rerender } = render(Player, { props: { audioFile: streamFile } });
+    const audio = currentAudio();
+    await fireEvent.click(screen.getByTitle("Play"));
+    audio.currentTime = 12.5;
+
+    audio.error = { code: 2 };
+    audio.emit("error");
+
+    expect(recovery).toHaveBeenCalledTimes(1);
+    expect(
+      /** @type {CustomEvent} */ (recovery.mock.calls[0][0]).detail,
+    ).toEqual({
+      path: "Albums/song.mp3",
+      time: 12.5,
+      playing: true,
+      recoveryAttempt: 1,
+    });
+
+    // Once the app has attempted a recovery, another error must not loop.
+    await rerender({
+      audioFile: {
+        ...streamFile,
+        url: "/api/audio/stream?token=new",
+        recoveryAttempt: 1,
+      },
+    });
+    audio.emit("error");
+
+    expect(recovery).toHaveBeenCalledTimes(1);
+    window.removeEventListener("stream-playback-error", recovery);
+  });
+
+  it("does not recover a blob source or a stopped stream", () => {
+    const recovery = vi.fn();
+    window.addEventListener("stream-playback-error", recovery);
+
+    const blob = render(Player, { props: { audioFile } });
+    const blobAudio = currentAudio();
+    blobAudio.error = { code: 2 };
+    blobAudio.emit("error");
+    expect(recovery).not.toHaveBeenCalled();
+    blob.unmount();
+
+    const { component } = render(Player, {
+      props: {
+        audioFile: {
+          ...audioFile,
+          url: "/api/audio/stream?token=old",
+          originalName: "Albums/song.mp3",
+          mode: "stream",
+        },
+      },
+    });
+    const streamAudio = currentAudio();
+    component.stop();
+    streamAudio.error = { code: 2 };
+    streamAudio.emit("error");
+
+    expect(recovery).not.toHaveBeenCalled();
+    window.removeEventListener("stream-playback-error", recovery);
+  });
+
   it("broadcasts time updates and answers get-current-time", async () => {
     render(Player, { props: { audioFile } });
     const audio = currentAudio();

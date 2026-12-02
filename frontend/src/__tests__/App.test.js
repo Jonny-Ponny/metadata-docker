@@ -67,6 +67,7 @@ class FakeStreamAudio {
     this.duration = 0;
     this.volume = 1;
     this.readyState = 0;
+    /** @type {{ code: number } | null} */
     this.error = null;
     this.play = vi.fn().mockResolvedValue(undefined);
     this.pause = vi.fn();
@@ -3038,6 +3039,57 @@ describe("App", () => {
 
     expect(audio.currentTime).toBe(37.5);
     expect(audio.play).toHaveBeenCalledTimes(2);
+  });
+
+  it("recovers a failed stream once by re-minting the token", async () => {
+    useFakeAudio();
+    settings.update((current) => ({ ...current, rangeStreaming: true }));
+    let tokenCalls = 0;
+    apiOverrides["/api/audio-token"] = () => {
+      tokenCalls += 1;
+      return makeResponse({ token: `token-${tokenCalls}` });
+    };
+    isAuthenticated.set(true);
+    const view = await renderAuthenticated();
+
+    await fireEvent.click(node(view, "Albums"));
+    await fireEvent.click(node(view, "Albums/song.mp3"));
+    const audio = currentStreamAudio();
+    await waitFor(() =>
+      expect(audio.src).toBe("/api/audio/stream?token=token-1"),
+    );
+
+    // Pretend the track is playing at 21.5 s when the stream dies.
+    audio.duration = 100;
+    audio.emit("loadedmetadata");
+    audio.currentTime = 21.5;
+    audio.emit("timeupdate");
+    await fireEvent.click(screen.getByTitle("Play"));
+    await waitFor(() => expect(screen.getByTitle("Pause")).toBeTruthy());
+
+    audio.error = { code: 2 };
+    audio.emit("error");
+
+    await waitFor(() => expect(tokenCalls).toBe(2));
+    await waitFor(() =>
+      expect(audio.src).toBe("/api/audio/stream?token=token-2"),
+    );
+
+    audio.duration = 100;
+    audio.emit("loadedmetadata");
+    await tick();
+
+    expect(audio.currentTime).toBe(21.5);
+    expect(audio.play).toHaveBeenCalledTimes(2);
+
+    // The reloaded source carries recoveryAttempt=1, so a second failure must
+    // not start another token loop.
+    audio.error = { code: 2 };
+    audio.emit("error");
+    await tick();
+
+    expect(tokenCalls).toBe(2);
+    expect(audio.src).toBe("/api/audio/stream?token=token-2");
   });
 
   it("reports a failed upload started by a drop", async () => {
