@@ -1320,6 +1320,9 @@
             );
           }
           const payload = await tokenResponse.json();
+          if (!payload?.token) {
+            throw new Error("The server did not return an audio token");
+          }
           url = `/api/audio/stream?token=${encodeURIComponent(payload.token)}`;
         } catch (err) {
           console.error("loadAudioFile stream error:", err);
