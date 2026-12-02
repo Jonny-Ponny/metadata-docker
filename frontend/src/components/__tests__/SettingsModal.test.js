@@ -149,6 +149,9 @@ describe("SettingsModal", () => {
     await fireEvent.click(
       screen.getByRole("checkbox", { name: /Allow Delete key/i }),
     );
+    await fireEvent.click(
+      screen.getByRole("checkbox", { name: /range requests/i }),
+    );
     await fireEvent.change(
       screen.getByLabelText("When the destination file already exists"),
       { target: { value: "keep-both" } },
@@ -160,9 +163,11 @@ describe("SettingsModal", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(get(settings).enablePlayer).toBe(false);
     expect(get(settings).allowDeleteKey).toBe(false);
+    expect(get(settings).rangeStreaming).toBe(true);
     expect(get(settings).uploadDuplicates).toBe("keep-both");
     const saved = JSON.parse(localStorage.getItem("appSettings") ?? "{}");
     expect(saved.enablePlayer).toBe(false);
+    expect(saved.rangeStreaming).toBe(true);
     expect(saved.uploadDuplicates).toBe("keep-both");
   });
 

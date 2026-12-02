@@ -53,6 +53,70 @@ Object.defineProperty(URL, "revokeObjectURL", {
   value: vi.fn(),
 });
 
+/**
+ * Minimal stand-in for the browser audio element. Tests that exercise stream
+ * loading need to inspect the src the player selected and emit metadata events.
+ */
+class FakeStreamAudio {
+  /** @type {FakeStreamAudio[]} */
+  static instances = [];
+
+  constructor() {
+    this.src = "";
+    this.currentTime = 0;
+    this.duration = 0;
+    this.volume = 1;
+    this.readyState = 0;
+    this.error = null;
+    this.play = vi.fn().mockResolvedValue(undefined);
+    this.pause = vi.fn();
+    this.load = vi.fn();
+    /** @type {Map<string, (() => void)[]>} */
+    this.listeners = new Map();
+    FakeStreamAudio.instances.push(this);
+  }
+
+  /**
+   * @param {string} type
+   * @param {() => void} listener
+   */
+  addEventListener(type, listener) {
+    const list = this.listeners.get(type) ?? [];
+    list.push(listener);
+    this.listeners.set(type, list);
+  }
+
+  /**
+   * @param {string} type
+   * @param {() => void} listener
+   */
+  removeEventListener(type, listener) {
+    this.listeners.set(
+      type,
+      (this.listeners.get(type) ?? []).filter((item) => item !== listener),
+    );
+  }
+
+  /** @param {string} type */
+  emit(type) {
+    for (const listener of this.listeners.get(type) ?? []) listener();
+  }
+}
+
+function useFakeAudio() {
+  FakeStreamAudio.instances = [];
+  vi.stubGlobal("Audio", FakeStreamAudio);
+}
+
+/**
+ * @returns {FakeStreamAudio}
+ */
+function currentStreamAudio() {
+  const audio = FakeStreamAudio.instances.at(-1);
+  if (!audio) throw new Error("Audio element was not created");
+  return audio;
+}
+
 const metadata = {
   title: "Song",
   album: "Album",
@@ -460,6 +524,7 @@ describe("App", () => {
     localStorage.clear();
     theme.set("light");
     vi.clearAllMocks();
+    FakeStreamAudio.instances = [];
     startDropMock.mockResolvedValue(undefined);
     filesReply = () => makeResponse(makeTree());
     apiOverrides = {};
@@ -2862,6 +2927,107 @@ describe("App", () => {
         "Failed to load audio file: Expected an audio file but received text/plain",
       ),
     ).toBeTruthy();
+  });
+
+  it("loads audio through a scoped stream URL when range streaming is enabled", async () => {
+    useFakeAudio();
+    settings.update((current) => ({ ...current, rangeStreaming: true }));
+    apiOverrides["/api/audio-token"] = makeResponse({ token: "stream-token" });
+    isAuthenticated.set(true);
+    const view = await renderAuthenticated();
+
+    await fireEvent.click(node(view, "Albums"));
+    await fireEvent.click(node(view, "Albums/song.mp3"));
+
+    await waitFor(() =>
+      expect(currentStreamAudio().src).toBe(
+        "/api/audio/stream?token=stream-token",
+      ),
+    );
+    expect(callsTo("/api/audio-token")).toHaveLength(1);
+    expect(callsStartingWith("/api/audio?")).toHaveLength(0);
+  });
+
+  it("reloads the current track when range streaming is toggled off", async () => {
+    useFakeAudio();
+    settings.update((current) => ({ ...current, rangeStreaming: true }));
+    let tokenCalls = 0;
+    apiOverrides["/api/audio-token"] = () => {
+      tokenCalls += 1;
+      return makeResponse({ token: `token-${tokenCalls}` });
+    };
+    isAuthenticated.set(true);
+    const view = await renderAuthenticated();
+
+    await fireEvent.click(node(view, "Albums"));
+    await fireEvent.click(node(view, "Albums/song.mp3"));
+    await waitFor(() =>
+      expect(currentStreamAudio().src).toBe("/api/audio/stream?token=token-1"),
+    );
+
+    settings.update((current) => ({ ...current, rangeStreaming: false }));
+
+    await waitFor(() =>
+      expect(
+        callsStartingWith("/api/audio?path=Albums%2Fsong.mp3"),
+      ).toHaveLength(1),
+    );
+    await waitFor(() => expect(currentStreamAudio().src).toMatch(/^blob:/));
+  });
+
+  it("pauses a range stream before a tag write and resumes at the same position", async () => {
+    useFakeAudio();
+    settings.update((current) => ({ ...current, rangeStreaming: true }));
+    let tokenCalls = 0;
+    apiOverrides["/api/audio-token"] = () => {
+      tokenCalls += 1;
+      return makeResponse({ token: `token-${tokenCalls}` });
+    };
+    apiOverrides["/api/metadata/file"] = makeResponse({ success: true });
+    isAuthenticated.set(true);
+    const view = await renderAuthenticated();
+
+    await fireEvent.click(node(view, "Albums"));
+    await fireEvent.click(node(view, "Albums/song.mp3"));
+    const audio = currentStreamAudio();
+    await waitFor(() =>
+      expect(audio.src).toBe("/api/audio/stream?token=token-1"),
+    );
+
+    // Pretend the track is playing at 37.5 s.
+    audio.duration = 100;
+    audio.emit("loadedmetadata");
+    audio.currentTime = 37.5;
+    audio.emit("timeupdate");
+    await fireEvent.click(screen.getByTitle("Play"));
+    await waitFor(() => expect(screen.getByTitle("Pause")).toBeTruthy());
+
+    await fetch("/api/metadata/file", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        path: "Albums/song.mp3",
+        field: "title",
+        value: "New title",
+      }),
+    });
+
+    // The player is unloaded before the response so the write cannot race a
+    // range request, then reloaded once the save has finished.
+    expect(audio.pause).toHaveBeenCalled();
+    expect(audio.src).toBe("");
+
+    await waitFor(() => expect(tokenCalls).toBe(2), { timeout: 1500 });
+    await waitFor(() =>
+      expect(audio.src).toBe("/api/audio/stream?token=token-2"),
+    );
+
+    audio.duration = 100;
+    audio.emit("loadedmetadata");
+    await tick();
+
+    expect(audio.currentTime).toBe(37.5);
+    expect(audio.play).toHaveBeenCalledTimes(2);
   });
 
   it("reports a failed upload started by a drop", async () => {

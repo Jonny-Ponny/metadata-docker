@@ -351,6 +351,64 @@ describe("Player", () => {
     expect(screen.getByTitle("Play")).toBeTruthy();
   });
 
+  it("resumes a reload at the requested time without autoplay", async () => {
+    const ontimeupdate = vi.fn();
+    const { rerender } = render(Player, {
+      props: { audioFile, ontimeupdate },
+    });
+    const audio = currentAudio();
+
+    await rerender({
+      audioFile: {
+        ...audioFile,
+        url: "/api/audio/stream?token=next",
+        startTime: 42,
+        autoplay: false,
+      },
+    });
+    audio.duration = 100;
+    audio.emit("loadedmetadata");
+    await tick();
+
+    expect(audio.currentTime).toBe(42);
+    expect(audio.play).not.toHaveBeenCalled();
+    expect(ontimeupdate).toHaveBeenCalledWith(42);
+  });
+
+  it("resumes a reload at the requested time and autoplays when requested", async () => {
+    const { rerender } = render(Player, { props: { audioFile } });
+    const audio = currentAudio();
+
+    await rerender({
+      audioFile: {
+        ...audioFile,
+        url: "/api/audio/stream?token=next",
+        startTime: 42,
+        autoplay: true,
+      },
+    });
+    audio.duration = 100;
+    audio.emit("loadedmetadata");
+    await tick();
+
+    expect(audio.currentTime).toBe(42);
+    expect(audio.play).toHaveBeenCalledTimes(1);
+  });
+
+  it("captures the live position and playing state", async () => {
+    const { component } = render(Player, { props: { audioFile } });
+    const audio = currentAudio();
+    audio.currentTime = 37.5;
+    audio.emit("timeupdate");
+
+    await fireEvent.click(screen.getByTitle("Play"));
+
+    expect(component.capturePlaybackState()).toEqual({
+      time: 37.5,
+      playing: true,
+    });
+  });
+
   it("resets the clock after the track ends", async () => {
     render(Player, { props: { audioFile } });
     const audio = currentAudio();
