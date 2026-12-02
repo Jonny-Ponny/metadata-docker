@@ -1497,9 +1497,10 @@
       const resume = pendingStreamResume;
       pendingStreamResume = null;
       if (!resume) return;
-      // The user may have disabled streaming or selected another track while
-      // the save was running; in either case do not pull playback back.
-      if (!$settings.rangeStreaming || audioFile?.mode !== "stream") return;
+      // The user may have logged out, disabled streaming or selected another
+      // track while the save was running; do not pull playback back.
+      if (!$isAuthenticated || !$settings.rangeStreaming) return;
+      if (audioFile?.mode !== "stream") return;
       if (audioFile.originalName !== resume.path) return;
 
       loadAudioFile(resume.path, {
