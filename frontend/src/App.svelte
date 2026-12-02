@@ -103,6 +103,7 @@
    * @property {"blob" | "stream"} [mode]
    * @property {number} [startTime]
    * @property {boolean} [autoplay]
+   * @property {number} [recoveryAttempt]
    */
 
   /**
@@ -1284,7 +1285,7 @@
 
   /**
    * @param {string} filePath
-   * @param {{ startTime?: number, autoplay?: boolean }} [options]
+   * @param {{ startTime?: number, autoplay?: boolean, recoveryAttempt?: number }} [options]
    */
   async function loadAudioFile(filePath, options = {}) {
     const requestId = ++audioLoadRequest;
@@ -1372,6 +1373,9 @@
           ? { startTime: options.startTime }
           : {}),
         ...(options.autoplay ? { autoplay: true } : {}),
+        ...(Number.isFinite(options.recoveryAttempt)
+          ? { recoveryAttempt: options.recoveryAttempt }
+          : {}),
       };
     } catch (err) {
       if (requestId !== audioLoadRequest) return;
@@ -1508,6 +1512,30 @@
         autoplay: resume.playing,
       });
     }, STREAM_RESUME_DELAY_MS);
+  }
+
+  /**
+   * A stream failed mid-playback (for example an expired token). Re-mint the
+   * token and resume once; `recoveryAttempt` on the audioFile caps retries so a
+   * genuinely broken file cannot loop.
+   * @param {Event} event
+   */
+  function handleStreamPlaybackError(event) {
+    const detail =
+      /** @type {CustomEvent<{ path: string, time: number, playing: boolean, recoveryAttempt: number }>} */ (
+        event
+      ).detail;
+
+    if (!$isAuthenticated || !$settings.rangeStreaming || !detail?.path) return;
+    if (audioFile?.originalName !== detail.path) return;
+    if (audioFile?.mode !== "stream") return;
+    if ((audioFile.recoveryAttempt ?? 0) >= 1) return;
+
+    loadAudioFile(detail.path, {
+      startTime: detail.time,
+      autoplay: detail.playing,
+      recoveryAttempt: detail.recoveryAttempt,
+    });
   }
 
   // Function to handle folder selection
@@ -2438,6 +2466,7 @@
     };
 
     window.addEventListener("refreshFileTree", loadFileTree);
+    window.addEventListener("stream-playback-error", handleStreamPlaybackError);
     scrollSelectedIntoView();
 
     checkVersion();
@@ -2528,6 +2557,10 @@
       resetDragState();
       window.fetch = originalFetch; // Restore original fetch
       window.removeEventListener("refreshFileTree", loadFileTree);
+      window.removeEventListener(
+        "stream-playback-error",
+        handleStreamPlaybackError,
+      );
       window.removeEventListener("beforeunload", handleBeforeUnload);
       document.removeEventListener("dragstart", handleDocumentDragStart);
       document.removeEventListener("dragend", handleDocumentDragEnd);

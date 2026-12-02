@@ -12,6 +12,7 @@
    * @property {string} [mode]
    * @property {number} [startTime]
    * @property {boolean} [autoplay]
+   * @property {number} [recoveryAttempt]
    */
 
   /**
@@ -128,6 +129,25 @@
 
     player.addEventListener("error", () => {
       console.error("[Player] Audio error:", player.error);
+
+      if (audioFile?.mode !== "stream" || !audioFile.originalName) return;
+      if ((audioFile.recoveryAttempt ?? 0) >= 1) return;
+
+      // Clearing the source in stop() can also raise an error. That is not a
+      // failed stream, so it must not trigger a reload.
+      const source = player.getAttribute?.("src") ?? player.src;
+      if (!source) return;
+
+      window.dispatchEvent(
+        new CustomEvent("stream-playback-error", {
+          detail: {
+            path: audioFile.originalName,
+            time: player.currentTime,
+            playing,
+            recoveryAttempt: (audioFile.recoveryAttempt ?? 0) + 1,
+          },
+        }),
+      );
     });
 
     player.addEventListener("seeked", () => {});
