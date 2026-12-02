@@ -2983,7 +2983,14 @@ describe("App", () => {
       tokenCalls += 1;
       return makeResponse({ token: `token-${tokenCalls}` });
     };
-    apiOverrides["/api/metadata/file"] = makeResponse({ success: true });
+    const writeGate = {
+      /** @type {((response: unknown) => void) | null} */
+      release: null,
+    };
+    apiOverrides["/api/metadata/file"] = () =>
+      new Promise((resolve) => {
+        writeGate.release = resolve;
+      });
     isAuthenticated.set(true);
     const view = await renderAuthenticated();
 
@@ -3002,7 +3009,7 @@ describe("App", () => {
     await fireEvent.click(screen.getByTitle("Play"));
     await waitFor(() => expect(screen.getByTitle("Pause")).toBeTruthy());
 
-    await fetch("/api/metadata/file", {
+    const writePromise = fetch("/api/metadata/file", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -3012,10 +3019,13 @@ describe("App", () => {
       }),
     });
 
-    // The player is unloaded before the response so the write cannot race a
-    // range request, then reloaded once the save has finished.
+    // The player is unloaded before the request is sent so the write cannot
+    // race a range request, then reloaded once the save has finished.
     expect(audio.pause).toHaveBeenCalled();
     expect(audio.src).toBe("");
+
+    writeGate.release?.(makeResponse({ success: true }));
+    await writePromise;
 
     await waitFor(() => expect(tokenCalls).toBe(2), { timeout: 1500 });
     await waitFor(() =>
