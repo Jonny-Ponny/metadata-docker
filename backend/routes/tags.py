@@ -1,21 +1,24 @@
 """Tag endpoints: read and edit metadata, covers, and serve audio/images."""
 
 import base64
+import datetime
 import os
 import re
 
+import jwt
 import requests
 from flask import Blueprint, Response, jsonify, request, send_file
+from werkzeug.exceptions import HTTPException
 
-from auth import token_required
-from config import APP_VERSION, MUSIC_ROOT
+from auth import TOKEN_SCOPE_AUDIO, token_required
+from config import APP_VERSION, AUTH_USERNAME, JWT_SECRET_KEY, MUSIC_ROOT
 from errors import (
     _json_object,
     _permission_error,
     _server_error,
 )
 from formats import image_mime_for, is_supported_audio, mime_for
-from logger_config import log_info
+from logger_config import log_debug, log_info
 from metadata_extractor import extract_metadata, read_only_metadata
 from metadata_writer import (
     delete_field_from_folder,
@@ -30,6 +33,11 @@ from paths import safe_path
 from safe_fetch import ImageTooLargeError, UnsafeURLError, fetch_image
 
 bp = Blueprint('tags', __name__)
+
+# Playback links must outlive a track (and later seeks), so they are much
+# longer-lived than the 120 s download tokens. They are still bound to one path
+# and to the audio scope, so a leaked URL cannot be used elsewhere.
+AUDIO_TOKEN_EXPIRE_SECONDS = 6 * 60 * 60
 
 
 def _path(value):
@@ -192,6 +200,16 @@ def update_single_file():
 def update_folder_files():
     return _update_folder_field(recursive=True)
 
+
+def _serve_audio_file(full_path):
+    """Validate an audio path and return a range-capable response for it."""
+    if not os.path.isfile(full_path):
+        return jsonify({'error': 'File not found'}), 404
+    if not is_supported_audio(full_path):
+        return jsonify({'error': 'Not an audio file'}), 400
+    return send_file(full_path, mimetype=mime_for(full_path), conditional=True)
+
+
 # GET /api/audio?path=<file_path>
 # Fetch audiofile
 @bp.route('/api/audio', methods=['GET'])
@@ -202,15 +220,86 @@ def serve_audio():
         return jsonify({'error': 'Missing path parameter'}), 400
     try:
         full_path = _path(file_path)
+        log_info(f'Serving audio: {full_path}')
+        return _serve_audio_file(full_path)
+
+    except PermissionError as e:
+        return _permission_error(e)
+    except HTTPException as e:
+        return jsonify({'error': e.description}), e.code
+    except Exception as e:
+        return _server_error(e)
+
+
+# POST /api/audio-token
+# Mint a short-lived, path-scoped token for range streaming. The browser's
+# <audio> element cannot send the Authorization header, so the player needs a
+# URL it can request directly. The path lives inside the token, not the query.
+@bp.route('/api/audio-token', methods=['POST'])
+@token_required
+def create_audio_token():
+    data, error = _json_object()
+    if error:
+        return error
+
+    file_path = data.get('path')
+    if not file_path:
+        return jsonify({'error': 'Missing path parameter'}), 400
+
+    try:
+        full_path = _path(file_path)
         if not os.path.isfile(full_path):
             return jsonify({'error': 'File not found'}), 404
         if not is_supported_audio(full_path):
             return jsonify({'error': 'Not an audio file'}), 400
-        log_info(f'Serving audio: {full_path}')
-        return send_file(full_path, mimetype=mime_for(full_path), conditional=True)
-    
     except PermissionError as e:
         return _permission_error(e)
+    except Exception as e:
+        return _server_error(e)
+
+    token = jwt.encode({
+        'username': AUTH_USERNAME,
+        'scope': TOKEN_SCOPE_AUDIO,
+        'path': file_path,
+        'exp': datetime.datetime.now(datetime.timezone.utc)
+        + datetime.timedelta(seconds=AUDIO_TOKEN_EXPIRE_SECONDS),
+    }, JWT_SECRET_KEY, algorithm='HS256')
+
+    return jsonify({
+        'token': token,
+        'expires_in': AUDIO_TOKEN_EXPIRE_SECONDS,
+    })
+
+
+# GET /api/audio/stream?token=<audio_token>
+# Range-capable audio URL for the native <audio> element. The token authorizes
+# exactly one file, so the route never trusts a caller-supplied path.
+@bp.route('/api/audio/stream', methods=['GET'])
+def stream_audio():
+    token = request.args.get('token')
+    if not token:
+        return jsonify({'error': 'Token is missing'}), 401
+
+    try:
+        data = jwt.decode(token, JWT_SECRET_KEY, algorithms=['HS256'])
+    except jwt.ExpiredSignatureError:
+        return jsonify({'error': 'Audio link has expired'}), 401
+    except Exception:
+        return jsonify({'error': 'Token is invalid'}), 401
+
+    if data.get('scope') != TOKEN_SCOPE_AUDIO or not data.get('path'):
+        return jsonify({'error': 'Token is invalid'}), 401
+    if data.get('username') != AUTH_USERNAME:
+        return jsonify({'error': 'Token is invalid'}), 401
+
+    try:
+        full_path = _path(data['path'])
+        log_debug(f'Streaming audio: {full_path}')
+        return _serve_audio_file(full_path)
+    except PermissionError as e:
+        return _permission_error(e)
+    except HTTPException as e:
+        return jsonify({'error': e.description}), e.code
     except Exception as e:
         return _server_error(e)
 

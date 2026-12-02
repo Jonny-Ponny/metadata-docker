@@ -26,11 +26,13 @@ from config import (
 )
 
 # Token scopes. Session tokens authenticate API requests; download tokens only
-# authorize a single download via the /api/download?token=... URL. Keeping the
-# scopes distinct prevents a download token (which can leak through URLs, proxy
-# logs or browser history) from being used as a full session token.
+# authorize a single download via the /api/download?token=... URL, and audio
+# tokens only authorize range streaming of one file via /api/audio/stream.
+# Keeping the scopes distinct prevents a token that leaks through a URL, proxy
+# log or browser history from being used as a full session token.
 TOKEN_SCOPE_SESSION = 'session'
 TOKEN_SCOPE_DOWNLOAD = 'download'
+TOKEN_SCOPE_AUDIO = 'audio'
 
 LOGIN_MAX_ATTEMPTS = 5
 LOGIN_LOCKOUT_SECONDS = 15 * 60

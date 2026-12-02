@@ -112,7 +112,11 @@ compatibility. New code should import the owning module directly.
   failures keep a clear category and status without leaking exception text.
 - Downloads use short-lived download tokens (scope `download`) in the query
   string so a browser can save the file without putting the session token in a
-  URL. Session routes reject download tokens and vice versa.
+  URL. Audio playback can use a longer-lived, path-scoped audio token (scope
+  `audio`) with `/api/audio/stream?token=...`, which lets the native `<audio>`
+  element issue range requests without the `Authorization` header. Session
+  routes reject both token scopes and the scoped routes reject each other's
+  tokens.
 
 ## Formats and metadata
 

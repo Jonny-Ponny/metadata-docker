@@ -41,8 +41,10 @@ everyone on that network can reach the login page.
 
 - Single-admin login with a JWT. Session tokens carry `scope: 'session'` and are
   accepted by the API; download tokens carry `scope: 'download'` and are
-  accepted only by `/api/download?token=...`, so a leaked download URL cannot be
-  replayed as a session.
+  accepted only by `/api/download?token=...`; audio tokens carry
+  `scope: 'audio'` and are accepted only by `/api/audio/stream?token=...`.
+  Each token is bound to one file, so a leaked URL cannot be replayed as a
+  session or used to read a different file.
 - Credential comparison is constant-time. A hash set through
   `AUTH_PASSWORD_HASH` is validated at startup, so a typo fails loudly instead
   of rejecting every login.
