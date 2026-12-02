@@ -349,6 +349,20 @@
               When disabled, audio files won't be loaded when selected.
             </p>
           </div>
+          <div class="setting-item">
+            <label class="checkbox-label">
+              <input
+                type="checkbox"
+                bind:checked={localSettings.rangeStreaming}
+              />
+              <span>Stream audio with range requests</span>
+            </label>
+            <p class="setting-description">
+              Loads only the parts of a track the player needs instead of the
+              whole file, and pauses playback while its tags are being saved.
+              Experimental; requires the player to be enabled.
+            </p>
+          </div>
         </div>
 
         <!-- Folder Renaming Scheme -->

@@ -9,6 +9,9 @@
    * @property {string} [name]
    * @property {string} [originalName]
    * @property {string} [type]
+   * @property {string} [mode]
+   * @property {number} [startTime]
+   * @property {boolean} [autoplay]
    */
 
   /**
@@ -28,6 +31,7 @@
   let volume = $state(0.05);
   /** @type {number | null} */
   let pendingSeekTime = null;
+  let pendingSeekAutoplay = false;
   let shouldAutoPlay = $state(false);
 
   const VOLUME_STORAGE_KEY = "player-volume";
@@ -94,13 +98,16 @@
     player.addEventListener("loadedmetadata", () => {
       duration = player.duration;
       const pendingSeek = pendingSeekTime;
+      const pendingAutoplay = pendingSeekAutoplay;
       pendingSeekTime = null;
+      pendingSeekAutoplay = false;
 
       if (pendingSeek !== null) {
         // A seek requested before the duration was known (for example a lyric
-        // timestamp click on a freshly selected track) runs now.
+        // timestamp click on a freshly selected track) runs now. A resume after
+        // a metadata write restores the position without forcing playback.
         shouldAutoPlay = false;
-        doSeekAndPlay(pendingSeek);
+        doSeekAndPlay(pendingSeek, pendingAutoplay);
       } else if (shouldAutoPlay) {
         shouldAutoPlay = false;
         player
@@ -219,10 +226,11 @@
   }
 
   /**
-   * Seek to a position and start playback if it is paused.
+   * Seek to a position and optionally start playback if it is paused.
    * @param {number} timeInSeconds
+   * @param {boolean} [autoPlay]
    */
-  function doSeekAndPlay(timeInSeconds) {
+  function doSeekAndPlay(timeInSeconds, autoPlay = true) {
     if (!audio) return;
     const player = audio;
     const targetTime = Math.max(
@@ -232,7 +240,7 @@
     player.currentTime = targetTime;
     if (ontimeupdate) ontimeupdate(player.currentTime);
 
-    if (!playing) {
+    if (autoPlay && !playing) {
       playing = true; // <-- optimistic update
       player.play().catch((/** @type {unknown} */ err) => {
         console.error("[Player] Playback failed in seekToTime:", err);
@@ -258,6 +266,7 @@
     // loadedmetadata handler resolves it once the metadata arrives.
     if (!duration && player.readyState < 1) {
       pendingSeekTime = timeInSeconds;
+      pendingSeekAutoplay = true;
     } else {
       doSeekAndPlay(timeInSeconds);
     }
@@ -274,6 +283,7 @@
       currentTime = 0;
       duration = 0;
       pendingSeekTime = null;
+      pendingSeekAutoplay = false;
     }
   }
 
@@ -287,20 +297,31 @@
     if (currentUrl === newUrl) return;
 
     const wasPlaying = playing;
+    const startTime = Number.isFinite(audioFile.startTime)
+      ? /** @type {number} */ (audioFile.startTime)
+      : null;
     player.src = audioFile.url; // set with original string (browser will resolve)
     playing = false;
     currentTime = 0;
     duration = 0;
-    pendingSeekTime = null;
-    shouldAutoPlay = false;
-
-    if (wasPlaying) {
-      shouldAutoPlay = true;
-    }
+    pendingSeekTime = startTime;
+    pendingSeekAutoplay = Boolean(audioFile.autoplay);
+    shouldAutoPlay = startTime === null && wasPlaying;
   });
 
   function getCurrentTime() {
     return currentTime;
+  }
+
+  /**
+   * Live playback state, used before a metadata write pauses the player.
+   * @returns {{ time: number, playing: boolean }}
+   */
+  function capturePlaybackState() {
+    return {
+      time: audio ? audio.currentTime : currentTime,
+      playing,
+    };
   }
 
   /**
@@ -333,7 +354,7 @@
   }
 
   // Expose functions to parent
-  export { seekToTime, stop, getCurrentTime, togglePlay };
+  export { seekToTime, stop, getCurrentTime, capturePlaybackState, togglePlay };
 </script>
 
 <!-- Template – unchanged -->

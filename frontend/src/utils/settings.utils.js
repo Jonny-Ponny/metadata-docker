@@ -79,6 +79,7 @@ const defaultSettings = {
   replaceSpacesInFolders: false, // Setting for folders
   replaceSpacesInFiles: false, // Setting for files
   enablePlayer: true, // Player enabled by default
+  rangeStreaming: false, // Stream audio with range requests (opt-in)
   overviewFields: [...OVERVIEW_FIELD_NAMES], // All fields selected by default
   recursiveOverview: false, // Recursive overview flag
   uploadDuplicates: "skip-identical", // Uploads: skip-identical | keep-both

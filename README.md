@@ -88,6 +88,9 @@ healthcheck, volumes and troubleshooting.
   folder.
 - Drag & drop files/folders from your computer to upload; drag items inside the
   tree to move them.
+- **Settings → General → Stream audio with range requests** (off by default)
+  loads only the parts of a track the player needs and pauses playback while
+  the playing file's tags are being saved, then resumes at the same position.
 
 ### Metadata editing
 

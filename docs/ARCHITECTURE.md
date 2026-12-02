@@ -321,7 +321,17 @@ The player bar is app chrome, not page content, and the lyrics editor needs it
 to play and pause while the user taps along. It is marked
 `data-dialog-companion` and `hidingOutside()` skips those subtrees, so the bar
 stays clickable under every dialog (its own stacking keeps it above the
-overlay). The lyrics panel also carries `data-player-space`: Space is the
+overlay).
+
+Playback uses a full-blob URL by default. The opt-in `rangeStreaming` setting
+makes `loadAudioFile()` request a path-scoped audio token and set the `<audio>`
+src to `/api/audio/stream?token=...`, so the browser can seek with byte ranges.
+Because a tag write replaces the file, `App.svelte` watches metadata writes in
+its fetch wrapper: in stream mode it pauses and unloads the player before a
+write that targets the playing file (or a folder containing it), then reloads
+the track at the captured position after a short quiet period. The setting is
+per browser in localStorage, like `enablePlayer`; the selection effect compares
+`audioFile.mode` with the setting so toggling it reloads the current track. The lyrics panel also carries `data-player-space`: Space is the
 player key there instead of activating the focused editor button.
 `topDialogTakesPlayerSpace()` reads that marker, so other dialogs (settings
 checkboxes, for example) keep their native Space handling.

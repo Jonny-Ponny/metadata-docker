@@ -99,7 +99,10 @@
    * @property {string} url
    * @property {string} name
    * @property {string} originalName
-   * @property {string} type
+   * @property {string} [type]
+   * @property {"blob" | "stream"} [mode]
+   * @property {number} [startTime]
+   * @property {boolean} [autoplay]
    */
 
   /**
@@ -108,6 +111,7 @@
    * @property {(time: number) => boolean} seekToTime
    * @property {() => void} stop
    * @property {() => number} getCurrentTime
+   * @property {() => { time: number, playing: boolean }} capturePlaybackState
    * @property {() => Promise<void>} togglePlay
    */
 
@@ -1274,48 +1278,232 @@
     selectedFolder = null;
   }
 
+  // A newer load supersedes an older one; without this a slow blob download
+  // could finish after a newer track was selected and overwrite it.
+  let audioLoadRequest = 0;
+
   /**
    * @param {string} filePath
+   * @param {{ startTime?: number, autoplay?: boolean }} [options]
    */
-  async function loadAudioFile(filePath) {
+  async function loadAudioFile(filePath, options = {}) {
+    const requestId = ++audioLoadRequest;
+    // `mode` records the requested mode even if streaming falls back to a blob,
+    // so the selection effect does not retry the same file in a loop.
+    const mode = $settings.rangeStreaming ? "stream" : "blob";
+    const name = filePath.split(/[\\/]/).pop() || filePath;
+
     try {
       // Clean up previous blob URL if any
       if (audioFile?.url?.startsWith("blob:")) {
         URL.revokeObjectURL(audioFile.url);
       }
 
-      const url = `/api/audio?path=${encodeURIComponent(filePath)}`; // build
-      const response = await fetch(url);
+      /** @type {string | null} */
+      let url = null;
+      /** @type {string | undefined} */
+      let type;
 
-      if (!response.ok) {
-        throw new Error(
-          await readApiError(response, "Could not load the audio file"),
-        );
+      if (mode === "stream") {
+        try {
+          const tokenResponse = await fetch("/api/audio-token", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ path: filePath }),
+          });
+          if (!tokenResponse.ok) {
+            throw new Error(
+              await readApiError(
+                tokenResponse,
+                "Could not create an audio stream link",
+              ),
+            );
+          }
+          const payload = await tokenResponse.json();
+          url = `/api/audio/stream?token=${encodeURIComponent(payload.token)}`;
+        } catch (err) {
+          console.error("loadAudioFile stream error:", err);
+          toast.warning(
+            `Streaming is unavailable; loading the whole file instead (${err instanceof Error ? err.message : String(err)})`,
+          );
+        }
       }
 
-      const contentType = response.headers.get("content-type");
-      if (!contentType || !contentType.startsWith("audio/")) {
-        console.error("Unexpected audio content type:", contentType);
-        throw new Error(
-          `Expected an audio file but received ${contentType || "an unknown content type"}`,
+      if (!url) {
+        const response = await fetch(
+          `/api/audio?path=${encodeURIComponent(filePath)}`,
         );
+
+        if (!response.ok) {
+          throw new Error(
+            await readApiError(response, "Could not load the audio file"),
+          );
+        }
+
+        const contentType = response.headers.get("content-type");
+        if (!contentType || !contentType.startsWith("audio/")) {
+          console.error("Unexpected audio content type:", contentType);
+          throw new Error(
+            `Expected an audio file but received ${contentType || "an unknown content type"}`,
+          );
+        }
+
+        const blob = await response.blob();
+        url = URL.createObjectURL(blob);
+        type = blob.type;
       }
 
-      const blob = await response.blob();
-      const blobUrl = URL.createObjectURL(blob);
+      if (requestId !== audioLoadRequest) {
+        // A newer selection already won; do not leak the blob URL we just made.
+        if (url.startsWith("blob:")) URL.revokeObjectURL(url);
+        return;
+      }
 
       audioFile = {
-        url: blobUrl,
-        name: filePath.split(/[\\/]/).pop() || filePath,
+        url,
+        name,
         originalName: filePath,
-        type: blob.type,
+        type,
+        mode,
+        ...(Number.isFinite(options.startTime)
+          ? { startTime: options.startTime }
+          : {}),
+        ...(options.autoplay ? { autoplay: true } : {}),
       };
     } catch (err) {
+      if (requestId !== audioLoadRequest) return;
       toast.error(
         `Failed to load audio file: ${err instanceof Error ? err.message : String(err)}`,
       );
       console.error("loadAudioFile error:", err);
     }
+  }
+
+  // ========== STREAM-SAFE METADATA WRITES ==========
+  // Writing tags replaces the file on disk, which can invalidate the range
+  // request the player is using. In stream mode the player is paused before a
+  // write to the playing file and reloaded afterwards at the same position.
+  // The check lives in the fetch wrapper so every editor, fetcher and addon
+  // path is covered without each one having to announce a save.
+  const METADATA_WRITE_ENDPOINTS = new Set([
+    "/api/metadata/file",
+    "/api/metadata/folder",
+    "/api/metadata/folder/current",
+    "/api/metadata/field/delete",
+    "/api/metadata/picture/file",
+    "/api/metadata/picture/url",
+    "/api/metadata/picture/url/folder",
+    "/api/metadata/picture/url/folder/current",
+    "/api/metadata/picture/delete",
+  ]);
+  // A batch (applying a whole album) is many sequential requests. Wait for a
+  // short quiet period so the player stops once instead of once per field.
+  const STREAM_RESUME_DELAY_MS = 300;
+
+  let metadataWriteDepth = 0;
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let streamResumeTimer = null;
+  /** @type {{ path: string, time: number, playing: boolean } | null} */
+  let pendingStreamResume = null;
+
+  /**
+   * Return the file or folder path a metadata write targets, or null when the
+   * request is not a tag write.
+   * @param {string | URL | Request} url
+   * @param {RequestInit} [options]
+   * @returns {string | null}
+   */
+  function metadataWritePath(url, options) {
+    const method = (options?.method || "GET").toUpperCase();
+    if (method === "GET" || method === "HEAD") return null;
+
+    let href;
+    if (typeof url === "string") href = url;
+    else if (typeof Request !== "undefined" && url instanceof Request) {
+      href = url.url;
+    } else href = String(url);
+
+    const target = href.split("?")[0];
+    if (!METADATA_WRITE_ENDPOINTS.has(target)) return null;
+
+    const body = options?.body;
+    if (typeof body === "string") {
+      try {
+        const parsed = JSON.parse(body);
+        return typeof parsed?.path === "string" ? parsed.path : null;
+      } catch {
+        return null;
+      }
+    }
+    if (typeof FormData !== "undefined" && body instanceof FormData) {
+      const path = body.get("path");
+      return typeof path === "string" ? path : null;
+    }
+    return null;
+  }
+
+  /**
+   * True when a write target is the playing file itself or a folder that
+   * contains it.
+   * @param {string} target
+   * @param {string} file
+   * @returns {boolean}
+   */
+  function pathContainsFile(target, file) {
+    if (!target || !file) return false;
+    if (target === "/" || target === "") return true;
+    const folder = target.replace(/\/+$/, "");
+    return file === folder || file.startsWith(`${folder}/`);
+  }
+
+  /**
+   * @param {string} path
+   * @returns {boolean} Whether this request paused the player.
+   */
+  function pauseStreamingForMetadataWrite(path) {
+    if (!$settings.rangeStreaming || audioFile?.mode !== "stream") return false;
+    if (!pathContainsFile(path, audioFile.originalName)) return false;
+
+    // A new request extends the current pause window.
+    if (streamResumeTimer !== null) {
+      clearTimeout(streamResumeTimer);
+      streamResumeTimer = null;
+    }
+
+    if (metadataWriteDepth === 0 && !pendingStreamResume) {
+      const state = playerComponent?.capturePlaybackState?.();
+      pendingStreamResume = {
+        path: audioFile.originalName,
+        time: state?.time ?? 0,
+        playing: Boolean(state?.playing),
+      };
+      playerComponent?.stop?.();
+    }
+
+    metadataWriteDepth += 1;
+    return true;
+  }
+
+  function resumeStreamingAfterMetadataWrite() {
+    metadataWriteDepth = Math.max(0, metadataWriteDepth - 1);
+    if (metadataWriteDepth > 0) return;
+
+    if (streamResumeTimer !== null) clearTimeout(streamResumeTimer);
+    streamResumeTimer = setTimeout(() => {
+      streamResumeTimer = null;
+      const resume = pendingStreamResume;
+      pendingStreamResume = null;
+      if (!resume) return;
+      // The user may have disabled streaming or selected another track while
+      // the save was running; in either case do not pull playback back.
+      if (!$settings.rangeStreaming || audioFile?.mode !== "stream") return;
+      if (audioFile.originalName !== resume.path) return;
+
+      loadAudioFile(resume.path, {
+        startTime: resume.time,
+        autoplay: resume.playing,
+      });
+    }, STREAM_RESUME_DELAY_MS);
   }
 
   // Function to handle folder selection
@@ -2226,14 +2414,23 @@
         ...options.headers,
       };
 
-      const response = await originalFetch(url, options);
+      const writePath = metadataWritePath(url, options);
+      const pausedStreaming = writePath
+        ? pauseStreamingForMetadataWrite(writePath)
+        : false;
 
-      // If unauthorized, logout
-      if (response.status === 401) {
-        logout();
+      try {
+        const response = await originalFetch(url, options);
+
+        // If unauthorized, logout
+        if (response.status === 401) {
+          logout();
+        }
+
+        return response;
+      } finally {
+        if (pausedStreaming) resumeStreamingAfterMetadataWrite();
       }
-
-      return response;
     };
 
     window.addEventListener("refreshFileTree", loadFileTree);
@@ -2320,6 +2517,10 @@
 
     return () => {
       clearScrollTimer();
+      if (streamResumeTimer !== null) {
+        clearTimeout(streamResumeTimer);
+        streamResumeTimer = null;
+      }
       resetDragState();
       window.fetch = originalFetch; // Restore original fetch
       window.removeEventListener("refreshFileTree", loadFileTree);
@@ -2399,9 +2600,18 @@
       );
 
       if (isAudio) {
-        // Only load if it's a different file or audioFile is null
-        if (!audioFile || audioFile.originalName !== selectedFile) {
-          loadAudioFile(selectedFile);
+        // Reload on a different file, or when the streaming setting changed
+        // the way this file is loaded. Toggling the setting keeps the position.
+        const mode = $settings.rangeStreaming ? "stream" : "blob";
+        const sameFile = audioFile?.originalName === selectedFile;
+        if (!audioFile || !sameFile || audioFile.mode !== mode) {
+          const resume = sameFile
+            ? playerComponent?.capturePlaybackState?.()
+            : null;
+          loadAudioFile(
+            selectedFile,
+            resume ? { startTime: resume.time, autoplay: resume.playing } : {},
+          );
         }
       } else if (audioFile) {
         // Selected file is not audio but we have an audio file loaded - clear it
