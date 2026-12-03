@@ -183,17 +183,17 @@
       console.error("[Player] Audio error:", player.error);
       const code = player.error?.code ?? 0;
 
-      // A source released for a seek restart raises this after `emptied`. It
-      // belongs to the request the seek dropped, not to the file.
-      if (reloading) {
+      // A source released for a seek restart raises this afterwards (after
+      // `emptied` or before it, depending on the engine). It belongs to the
+      // request the seek dropped, not to the file, and must neither fail the
+      // player nor start a recovery that fetches the old position.
+      if (reloading || restartInFlight) {
         console.info(
-          "[Player] Audio error (ignored: source released for the seek)",
+          "[Player] Audio error (ignored: source released for the seek):",
+          code,
         );
         return;
       }
-      // The app released the source and has not answered yet: this is that
-      // abort, reported before any source exists.
-      if (restartInFlight) return;
       if (audioFile?.mode !== "stream" || !audioFile.originalName) return;
       if ((audioFile.recoveryAttempt ?? 0) >= 1) return;
       if (isRestartPending()) return;
@@ -663,11 +663,7 @@
       class="progress"
       class:reloading
       style={`width: ${duration ? (currentTime / duration) * 100 : 0}%`}
-    >
-      {#if reloading}
-        <span class="reload-spinner" aria-hidden="true"></span>
-      {/if}
-    </div>
+    ></div>
   </div>
 
   <div class="controls">
@@ -771,7 +767,6 @@
   }
 
   .progress {
-    position: relative;
     height: 100%;
     background: var(--color-primary);
     width: 0%;
@@ -782,25 +777,6 @@
      that work is happening instead of looking like a failed player. */
   .progress.reloading {
     background: color-mix(in srgb, var(--color-primary) 55%, transparent);
-  }
-
-  .reload-spinner {
-    position: absolute;
-    top: 50%;
-    right: -6px;
-    width: 10px;
-    height: 10px;
-    margin-top: -5px;
-    border: 2px solid var(--color-primary);
-    border-top-color: transparent;
-    border-radius: 50%;
-    animation: reload-spin 0.8s linear infinite;
-  }
-
-  @keyframes reload-spin {
-    to {
-      transform: rotate(360deg);
-    }
   }
 
   .reload-note {
