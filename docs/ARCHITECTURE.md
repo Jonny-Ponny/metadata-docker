@@ -331,7 +331,21 @@ its fetch wrapper: in stream mode it pauses and unloads the player before a
 write that targets the playing file (or a folder containing it), then reloads
 the track at the captured position after a short quiet period. The setting is
 per browser in localStorage, like `enablePlayer`; the selection effect compares
-`audioFile.mode` with the setting so toggling it reloads the current track. The lyrics panel also carries `data-player-space`: Space is the
+`audioFile.mode` with the setting so toggling it reloads the current track.
+
+A seek while the element is still fetching (`networkState` `NETWORK_LOADING`)
+cannot be honoured: the element keeps waiting on its outstanding request and
+ignores further `currentTime` jumps, so on a slow link the player looked stuck.
+The player then drops its source (which closes the request, exactly like a file
+switch) and reports the target to `App.svelte` through the `onStreamSeekRequest`
+subscription. That is a callback rather than a DOM event on purpose: a bubbling
+event would re-enter `seekToTime` while it is still running. The app mints a new
+token and replays the track from the new position, pausing if it was paused.
+Every load waits for the element to fire `emptied` first, because a new `src`
+assigned while the old request is still being torn down is ignored; this is why
+switching files during a stuck seek used to load nothing at all.
+
+The lyrics panel also carries `data-player-space`: Space is the
 player key there instead of activating the focused editor button.
 `topDialogTakesPlayerSpace()` reads that marker, so other dialogs (settings
 checkboxes, for example) keep their native Space handling.

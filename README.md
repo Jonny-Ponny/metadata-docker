@@ -89,8 +89,10 @@ healthcheck, volumes and troubleshooting.
 - Drag & drop files/folders from your computer to upload; drag items inside the
   tree to move them.
 - **Settings → General → Stream audio with range requests** (off by default)
-  loads only the parts of a track the player needs and pauses playback while
-  the playing file's tags are being saved, then resumes at the same position.
+  loads only the parts of a track the player needs, pauses playback while the
+  playing file's tags are being saved (then resumes at the same position), and
+  restarts the stream at the new position when you seek before it has finished
+  loading.
 
 ### Metadata editing
 
