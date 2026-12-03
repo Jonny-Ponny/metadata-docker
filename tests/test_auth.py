@@ -47,6 +47,24 @@ def test_login_rejects_missing_and_non_string_credentials(client):
     assert _login(client, 123).status_code == 400
 
 
+def test_login_token_expiry_is_absolute_utc(client, app_module):
+    response = _login(client, "test-password")
+    assert response.status_code == 200
+    token = response.get_json()["token"]
+    payload = jwt.decode(
+        token, app_module.app.config["SECRET_KEY"], algorithms=["HS256"]
+    )
+
+    # A naive datetime.now() is encoded as if it were UTC, so on a non-UTC host
+    # the session would outlive (or fall short of) TOKEN_EXPIRE_HOURS.
+    remaining = payload["exp"] - datetime.datetime.now(
+        datetime.timezone.utc
+    ).timestamp()
+    assert remaining == pytest.approx(
+        app_module.TOKEN_EXPIRE_HOURS * 3600, abs=5
+    )
+
+
 def test_expired_session_token_is_rejected(client, app_module):
     token = jwt.encode(
         {
