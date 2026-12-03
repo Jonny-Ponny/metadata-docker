@@ -136,6 +136,28 @@ def test_stream_rejects_a_range_past_the_end(
     assert response.status_code == 416
 
 
+def test_stream_returns_200_when_an_if_range_validator_mismatches(
+    client, auth_headers, audio_file, music_root
+):
+    song = audio_file(".mp3")
+    data = song.read_bytes()
+    token = _audio_token(client, auth_headers, song, music_root)
+
+    # Browsers follow a range only while the validator they saw still matches.
+    # When it does not (the file was rewritten, or the client only has ETags),
+    # the server must answer with the whole file instead of a wrong 206.
+    response = client.get(
+        "/api/audio/stream",
+        query_string={"token": token},
+        headers={"Range": "bytes=0-", "If-Range": '"stale-etag"'},
+    )
+
+    assert response.status_code == 200
+    assert "Content-Range" not in response.headers
+    assert response.headers["Content-Length"] == str(len(data))
+    assert response.data == data
+
+
 def test_stream_supports_head_requests(client, auth_headers, audio_file, music_root):
     song = audio_file(".mp3")
     size = song.stat().st_size

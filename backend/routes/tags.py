@@ -8,7 +8,8 @@ import re
 import jwt
 import requests
 from flask import Blueprint, Response, jsonify, request, send_file
-from werkzeug.exceptions import HTTPException
+from werkzeug.exceptions import HTTPException, RequestedRangeNotSatisfiable
+from werkzeug.http import is_resource_modified
 
 from auth import TOKEN_SCOPE_AUDIO, token_required
 from config import APP_VERSION, AUTH_USERNAME, JWT_SECRET_KEY, MUSIC_ROOT
@@ -207,7 +208,41 @@ def _serve_audio_file(full_path):
         return jsonify({'error': 'File not found'}), 404
     if not is_supported_audio(full_path):
         return jsonify({'error': 'Not an audio file'}), 400
-    return send_file(full_path, mimetype=mime_for(full_path), conditional=True)
+
+    # `send_file(conditional=True)` answers 206 to every request with a Range
+    # header, even when the client's If-Range validator no longer matches.
+    # Browsers then decode the middle of a file as if it were the start and
+    # playback stalls. Follow RFC 9110 instead: handle the range first, then
+    # fall back to the full 200 whenever If-Range (or If-None-Match) says the
+    # client's copy is stale.
+    response = send_file(full_path, mimetype=mime_for(full_path), conditional=False)
+    # werkzeug 3.1 only fills in `accept_ranges` from this argument on its 3.2+
+    # path, so pass it explicitly too.
+    response.accept_ranges = 'bytes'
+    try:
+        response.make_conditional(
+            request.environ,
+            accept_ranges='bytes',
+            complete_length=os.path.getsize(full_path),
+        )
+    except RequestedRangeNotSatisfiable as error:
+        log_debug(f'Unsatisfiable range for {full_path}: {error.description}')
+        return jsonify({'error': 'Requested range not satisfiable'}), 416
+
+    if response.status_code == 206 and not is_resource_modified(
+        request.environ,
+        response.headers.get('ETag'),
+        last_modified=response.headers.get('Last-Modified'),
+    ):
+        # A 206 means the range was applied, which `make_conditional` only does
+        # when the validators matched, so this only fires when the client sent
+        # neither If-Range nor If-None-Match. Rewind the file so the response
+        # is the whole file from byte 0 rather than the requested slice.
+        response.response = response.response._file
+        response.status_code = 200
+        response.headers.pop('Content-Range', None)
+        response.content_length = os.path.getsize(full_path)
+    return response
 
 
 # GET /api/audio?path=<file_path>
