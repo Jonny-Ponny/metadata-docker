@@ -412,80 +412,82 @@ function directoryPathOf(url) {
  * Stub covering every lazy folder request, plus the old full tree.
  */
 function stubApi() {
-  fetchMock = vi.fn((/** @type {string | URL | Request} */ input) => {
-    const url = urlOf(input);
-
-    // An override is either a ready response or a function, so a test can
-    // change state (a rename, a folder being created) when the call arrives.
-    const override = apiOverrides[url];
-    if (override) {
-      return Promise.resolve(
-        typeof override === "function" ? override() : override,
-      );
-    }
-    if (url === "/api/files") return Promise.resolve(filesReply());
+  /**
+   * Default replies; an override in `apiOverrides` wins instead of patching
+   * this table.
+   * @param {string} url
+   */
+  const handleRequest = (url) => {
+    if (url === "/api/files") return filesReply();
     if (url.startsWith("/api/files/dir")) {
-      return Promise.resolve(
-        treeOverride
-          ? makeOverrideReply(directoryPathOf(url))
-          : makeDirectoryReply(directoryPathOf(url)),
-      );
+      return treeOverride
+        ? makeOverrideReply(directoryPathOf(url))
+        : makeDirectoryReply(directoryPathOf(url));
     }
     if (url.startsWith("/api/files/search?")) {
-      return Promise.resolve(
-        makeResponse(searchReply ?? { results: [], truncated: false }),
-      );
+      return makeResponse(searchReply ?? { results: [], truncated: false });
     }
     if (url === "/api/addons") {
-      return Promise.resolve(makeResponse({ fetchers: [] }));
+      return makeResponse({ fetchers: [] });
     }
     if (url.startsWith("/api/logs?")) {
-      return Promise.resolve(makeResponse({ logs: [] }));
+      return makeResponse({ logs: [] });
     }
     if (url.startsWith("/api/version")) {
-      return Promise.resolve(
-        makeResponse({
-          current_version: "v1.1.0",
-          git_sha: "abc1234",
-          update_available: false,
-          max_upload_bytes: 1000,
-        }),
-      );
+      return makeResponse({
+        current_version: "v1.1.0",
+        git_sha: "abc1234",
+        update_available: false,
+        max_upload_bytes: 1000,
+      });
     }
     if (url.startsWith("/api/metadata?")) {
-      return Promise.resolve(makeResponse(metadata));
+      return makeResponse(metadata);
     }
     if (url.startsWith("/api/audio?")) {
-      return Promise.resolve(
-        makeResponse(new Blob(["audio"], { type: "audio/mpeg" }), {
-          contentType: "audio/mpeg",
-        }),
-      );
+      return makeResponse(new Blob(["audio"], { type: "audio/mpeg" }), {
+        contentType: "audio/mpeg",
+      });
     }
     if (url.startsWith("/api/image?")) {
-      return Promise.resolve(
-        makeResponse(new Blob(["image"], { type: "image/png" }), {
-          contentType: "image/png",
-        }),
-      );
+      return makeResponse(new Blob(["image"], { type: "image/png" }), {
+        contentType: "image/png",
+      });
     }
     if (url.startsWith("/api/text?")) {
-      return Promise.resolve(makeResponse({ content: "line one" }));
+      return makeResponse({ content: "line one" });
     }
     if (url === "/api/mkdir") {
-      return Promise.resolve(makeResponse({ path: "New Folder" }));
+      return makeResponse({ path: "New Folder" });
     }
     if (url === "/api/delete") {
-      return Promise.resolve(makeResponse({ success: true }));
+      return makeResponse({ success: true });
     }
     if (url === "/api/move") {
-      return Promise.resolve(makeResponse({ success: true }));
+      return makeResponse({ success: true });
     }
 
-    return Promise.resolve(
-      makeResponse({ error: "Not found" }, { status: 404 }),
-    );
-  });
+    return makeResponse({ error: "Not found" }, { status: 404 });
+  };
+
+  fetchMock = vi.fn(
+    (
+      /** @type {string | URL | Request} */ input,
+      /** @type {any} */ options,
+    ) => {
+      const url = urlOf(input);
+
+      // An override is either a ready response or a function, so a test can
+      // change state (a rename, a folder being created) when the call arrives.
+      const override = apiOverrides[url];
+      if (override) {
+        return Promise.resolve(
+          typeof override === "function" ? override(options) : override,
+        );
+      }
+      return Promise.resolve(handleRequest(url));
+    },
+  );
   vi.stubGlobal("fetch", fetchMock);
 }
 
@@ -3039,6 +3041,40 @@ describe("App", () => {
 
     expect(audio.currentTime).toBe(37.5);
     expect(audio.play).toHaveBeenCalledTimes(2);
+  });
+
+  it("aborts a queued token request when another track is selected", async () => {
+    useFakeAudio();
+    settings.update((current) => ({ ...current, rangeStreaming: true }));
+    const tokenGate = {
+      /** @type {AbortSignal | null} */
+      signal: null,
+      aborted: false,
+    };
+    apiOverrides["/api/audio-token"] = (/** @type {RequestInit} */ options) =>
+      new Promise((_resolve, reject) => {
+        const signal = options?.signal;
+        if (!signal) return;
+        tokenGate.signal = signal;
+        signal.addEventListener("abort", () => {
+          tokenGate.aborted = true;
+          reject(new DOMException("Aborted", "AbortError"));
+        });
+      });
+    isAuthenticated.set(true);
+    const view = await renderAuthenticated();
+
+    await fireEvent.click(node(view, "Albums"));
+    await fireEvent.click(node(view, "Albums/song.mp3"));
+    await waitFor(() => expect(tokenGate.signal).not.toBeNull());
+
+    // The link is congested and the token request is still queued when a
+    // second file is clicked.
+    await fireEvent.click(node(view, "loose.flac"));
+
+    expect(tokenGate.aborted).toBe(true);
+    // The abandoned load must not surface as an error toast.
+    expect(screen.queryByText(/Failed to load audio file/)).toBeNull();
   });
 
   it("recovers a failed stream once by re-minting the token", async () => {

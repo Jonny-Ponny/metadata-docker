@@ -447,7 +447,10 @@ describe("Player", () => {
     const { rerender } = render(Player, { props: { audioFile: streamFile } });
     const audio = currentAudio();
     await fireEvent.click(screen.getByTitle("Play"));
+    audio.duration = 100;
+    audio.emit("loadedmetadata");
     audio.currentTime = 12.5;
+    audio.emit("timeupdate");
 
     audio.error = { code: 2 };
     audio.emit("error");
@@ -476,7 +479,7 @@ describe("Player", () => {
     window.removeEventListener("stream-playback-error", recovery);
   });
 
-  it("does not recover a blob source or a stopped stream", () => {
+  it("does not recover a blob source or a stopped stream", async () => {
     const recovery = vi.fn();
     window.addEventListener("stream-playback-error", recovery);
 
@@ -502,6 +505,60 @@ describe("Player", () => {
     streamAudio.error = { code: 2 };
     streamAudio.emit("error");
 
+    expect(recovery).not.toHaveBeenCalled();
+    window.removeEventListener("stream-playback-error", recovery);
+  });
+
+  it("recovers a stalled stream that never reached loadedmetadata", () => {
+    const recovery = vi.fn();
+    window.addEventListener("stream-playback-error", recovery);
+    render(Player, {
+      props: {
+        audioFile: {
+          ...audioFile,
+          url: "/api/audio/stream?token=old",
+          originalName: "Albums/next.mp3",
+          mode: "stream",
+        },
+      },
+    });
+    const audio = currentAudio();
+
+    audio.emit("stalled");
+
+    // No metadata arrived, so the previous source's position is reused.
+    expect(recovery).toHaveBeenCalledTimes(1);
+    expect(
+      /** @type {CustomEvent} */ (recovery.mock.calls[0][0]).detail,
+    ).toEqual({
+      path: "Albums/next.mp3",
+      time: 0,
+      playing: false,
+      recoveryAttempt: 1,
+    });
+    window.removeEventListener("stream-playback-error", recovery);
+  });
+
+  it("ignores a stall once the source has loaded or was already retried", async () => {
+    const recovery = vi.fn();
+    window.addEventListener("stream-playback-error", recovery);
+    const streamFile = {
+      ...audioFile,
+      url: "/api/audio/stream?token=old",
+      originalName: "Albums/song.mp3",
+      mode: "stream",
+    };
+    const { rerender } = render(Player, { props: { audioFile: streamFile } });
+    const audio = currentAudio();
+
+    // A stall after metadata is a slow buffer, not a failed load.
+    audio.duration = 100;
+    audio.emit("loadedmetadata");
+    audio.emit("stalled");
+    expect(recovery).not.toHaveBeenCalled();
+
+    await rerender({ audioFile: { ...streamFile, recoveryAttempt: 1 } });
+    audio.emit("stalled");
     expect(recovery).not.toHaveBeenCalled();
     window.removeEventListener("stream-playback-error", recovery);
   });
