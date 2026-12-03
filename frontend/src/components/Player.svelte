@@ -282,11 +282,17 @@
     }
 
     const player = audio;
-    // The stream restart clears the source on purpose until the app hands back
-    // a fresh token URL. Reusing the old one would fetch the request that the
-    // seek was meant to abort, and the element rejects a cleared stream anyway.
-    if (!player.src && audioFile.mode === "stream") return;
     if (!player.src) {
+      if (audioFile.mode === "stream") {
+        // A seek restart cleared the source and the app has not answered yet.
+        // Play asks it again for the position on screen instead of reviving
+        // the aborted URL, which the element rejects. It does not force
+        // playback, like the click that restarted the stream.
+        restartInFlight = true;
+        restartRequestedAt = Date.now();
+        requestSeekRestart(lastKnownTime, false, false);
+        return;
+      }
       player.src = audioFile.url;
     }
 
