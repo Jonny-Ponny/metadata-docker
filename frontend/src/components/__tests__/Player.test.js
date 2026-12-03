@@ -25,6 +25,12 @@ class FakeAudio {
     this.play = vi.fn().mockResolvedValue(undefined);
     this.pause = vi.fn();
     this.load = vi.fn();
+    // The browser starts a fresh load asynchronously after `load()`; a fake
+    // that never does would leave a restart window open forever.
+    const fake = this;
+    this.load = vi.fn(() => {
+      if (fake.attributes.src) queueMicrotask(() => fake.emit("loadstart"));
+    });
     /** @type {Record<string, string>} */
     this.attributes = {};
     FakeAudio.instances.push(this);
@@ -875,6 +881,46 @@ describe("Player", () => {
     component.seekToTime(55);
     await tick();
     expect(seekRequests().map((request) => request.time)).toEqual([30, 55]);
+  });
+
+  it("does not recover the abort a seek restart caused", async () => {
+    const streamFile = {
+      ...audioFile,
+      url: "/api/audio/stream?token=old",
+      originalName: "Albums/song.mp3",
+      mode: "stream",
+    };
+    const { component, rerender } = render(Player, {
+      props: { audioFile: streamFile },
+    });
+    component.onStreamSeekRequest((request) => seekRequestCalls.push(request));
+    const audio = currentAudio();
+    audio.duration = 100;
+    audio.emit("loadedmetadata");
+    audio.networkState = 2;
+
+    component.seekToTime(40);
+    expect(audio.src).toBe("");
+
+    // Clearing an open stream raises "Failed to open media" (code 4) on the
+    // throttled link. That is the aborted request, not a dead stream: a
+    // recovery would fetch the position the user just left.
+    audio.error = { code: 4 };
+    audio.emit("error");
+    audio.emit("stalled");
+    expect(dispatched("stream-playback-error")).toEqual([]);
+    expect(seekRequests()).toEqual([
+      { path: "Albums/song.mp3", time: 40, playing: false },
+    ]);
+
+    // Once the app has supplied the new source, errors are real again.
+    await rerender({
+      audioFile: { ...streamFile, url: "/api/audio/stream?token=new" },
+    });
+    await Promise.resolve();
+    audio.emit("loadstart");
+    audio.emit("error");
+    expect(dispatched("stream-playback-error")).toHaveLength(1);
   });
 
   it("moves the progress bar during a restart the app has not answered", async () => {

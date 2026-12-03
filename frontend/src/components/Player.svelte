@@ -52,6 +52,11 @@
   let volume = $state(0.05);
   /** @type {number | null} */
   let pendingSeekTime = null;
+  // Set the moment a seek restart clears the source until the next source
+  // starts loading. An error or stall raised in that window is the abort the
+  // restart caused, not a failed stream, and must not be recovered (which
+  // would fetch the abandoned position again).
+  let restartInFlight = false;
   let pendingSeekAutoplay = false;
   let shouldAutoPlay = $state(false);
   // Set once the source is loaded and cleared again when a new one starts, so
@@ -112,6 +117,12 @@
     audio = player;
     player.volume = volume;
 
+    // A new source taken by the app ends the restart window: from here on an
+    // error is a genuine stream failure again.
+    player.addEventListener("loadstart", () => {
+      restartInFlight = false;
+    });
+
     player.addEventListener("timeupdate", () => {
       currentTime = player.currentTime;
       lastKnownTime = player.currentTime;
@@ -162,6 +173,7 @@
     player.addEventListener("error", () => {
       console.error("[Player] Audio error:", player.error);
 
+      if (restartInFlight) return;
       if (audioFile?.mode !== "stream" || !audioFile.originalName) return;
       if ((audioFile.recoveryAttempt ?? 0) >= 1) return;
 
@@ -222,6 +234,7 @@
     // the element's load timeout expires. Recover on the first `stalled`
     // instead of waiting for the whole file to trickle in.
     const handleStalled = () => {
+      if (restartInFlight) return;
       if (audioFile?.mode !== "stream" || !audioFile.originalName) return;
       if ((audioFile.recoveryAttempt ?? 0) >= 1) return;
       if (metadataLoaded) return;
@@ -406,6 +419,7 @@
     currentTime = target;
     if (ontimeupdate) ontimeupdate(target);
 
+    restartInFlight = true;
     requestSeekRestart(target, autoPlay, true);
   }
 
@@ -449,16 +463,17 @@
       return false;
     }
     const player = audio;
+    // A cleared stream source is waiting for the app's fresh token URL. Putting
+    // the old one back would refetch the request the restart aborted, and the
+    // element rejects it as an unsuitable resource.
+    if (isRestartPending()) {
+      requestSeekRestart(timeInSeconds, playing || shouldAutoPlay, false);
+      return true;
+    }
+
     if (!player.src) {
       player.src = audioFile.url;
       metadataLoaded = false;
-    }
-
-    if (isRestartPending()) {
-      // Already waiting for the app to hand this track back; asking again lets
-      // the app supersede a request that is still crawling.
-      requestSeekRestart(timeInSeconds, playing || shouldAutoPlay, false);
-      return true;
     }
 
     if (isLoadingRange()) {
