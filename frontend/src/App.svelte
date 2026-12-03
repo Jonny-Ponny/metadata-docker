@@ -147,6 +147,10 @@
 
   // Player-related state variables
   let audioFile = $state(/** @type {AudioFile | null} */ (null));
+  // Whether a stream that never loaded is being retried. Firefox reports a
+  // stalled media request with `stalled` even though the server is fine, so a
+  // retry is only repeated once and never while one is already in flight.
+  let streamReloadPending = $state(false);
 
   // svelte-ignore non_reactive_update
   /** @type {PlayerApi | undefined} */
@@ -1282,6 +1286,11 @@
   // A newer load supersedes an older one; without this a slow blob download
   // could finish after a newer track was selected and overwrite it.
   let audioLoadRequest = 0;
+  // The token request of the load in progress. On a throttled link it can sit
+  // behind the previous track's range requests for seconds; a new selection
+  // aborts it so the stale load cannot win later.
+  /** @type {AbortController | null} */
+  let audioTokenController = null;
 
   /**
    * @param {string} filePath
@@ -1289,6 +1298,8 @@
    */
   async function loadAudioFile(filePath, options = {}) {
     const requestId = ++audioLoadRequest;
+    audioTokenController?.abort();
+    audioTokenController = null;
     // `mode` records the requested mode even if streaming falls back to a blob,
     // so the selection effect does not retry the same file in a loop.
     const mode = $settings.rangeStreaming ? "stream" : "blob";
@@ -1306,11 +1317,14 @@
       let type;
 
       if (mode === "stream") {
+        const controller = new AbortController();
+        audioTokenController = controller;
         try {
           const tokenResponse = await fetch("/api/audio-token", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ path: filePath }),
+            signal: controller.signal,
           });
           if (!tokenResponse.ok) {
             throw new Error(
@@ -1326,10 +1340,15 @@
           }
           url = `/api/audio/stream?token=${encodeURIComponent(payload.token)}`;
         } catch (err) {
+          // A newer selection aborted this one; it takes over, so neither a
+          // warning nor a blob fallback belongs to the user here.
+          if (controller.signal.aborted) return;
           console.error("loadAudioFile stream error:", err);
           toast.warning(
             `Streaming is unavailable; loading the whole file instead (${err instanceof Error ? err.message : String(err)})`,
           );
+        } finally {
+          if (audioTokenController === controller) audioTokenController = null;
         }
       }
 
@@ -1379,6 +1398,7 @@
       };
     } catch (err) {
       if (requestId !== audioLoadRequest) return;
+      if (err instanceof Error && err.name === "AbortError") return;
       toast.error(
         `Failed to load audio file: ${err instanceof Error ? err.message : String(err)}`,
       );
@@ -1520,22 +1540,32 @@
    * genuinely broken file cannot loop.
    * @param {Event} event
    */
-  function handleStreamPlaybackError(event) {
+  async function handleStreamPlaybackError(event) {
     const detail =
       /** @type {CustomEvent<{ path: string, time: number, playing: boolean, recoveryAttempt: number }>} */ (
         event
       ).detail;
 
     if (!$isAuthenticated || !$settings.rangeStreaming || !detail?.path) return;
+    // Only a failure of the source that is loaded now is actionable. A stall
+    // event from the previous file can arrive after a new one has been
+    // selected, and reloading the old path at its old position would yank the
+    // player back to it.
     if (audioFile?.originalName !== detail.path) return;
     if (audioFile?.mode !== "stream") return;
     if ((audioFile.recoveryAttempt ?? 0) >= 1) return;
+    if (streamReloadPending) return;
 
-    loadAudioFile(detail.path, {
-      startTime: detail.time,
-      autoplay: detail.playing,
-      recoveryAttempt: detail.recoveryAttempt,
-    });
+    streamReloadPending = true;
+    try {
+      await loadAudioFile(detail.path, {
+        startTime: detail.time,
+        autoplay: detail.playing,
+        recoveryAttempt: detail.recoveryAttempt,
+      });
+    } finally {
+      streamReloadPending = false;
+    }
   }
 
   // Function to handle folder selection
