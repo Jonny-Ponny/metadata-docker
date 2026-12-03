@@ -57,6 +57,10 @@
   // restart caused, not a failed stream, and must not be recovered (which
   // would fetch the abandoned position again).
   let restartInFlight = false;
+  // A seek restart cleared the source and the app has not supplied the new one
+  // yet. The track is still the same, so the bar keeps its position instead of
+  // collapsing and looking like a failed player while the token is fetched.
+  let reloading = $state(false);
   // Stays set after the app answers a restart: the browser reports the aborted
   // request *after* it has assigned the new source, and can report it several
   // times while the new request crawls (see `isAbortOfRestart`).
@@ -73,48 +77,6 @@
   let lastKnownPlaying = false;
 
   const VOLUME_STORAGE_KEY = "player-volume";
-
-  // TEMP DIAGNOSTICS - remove once the seek stall is understood.
-  /**
-   * @param {string} event
-   * @param {Record<string, unknown>} [extra]
-   */
-  function diag(event, extra = {}) {
-    const el = audio;
-    console.info("[seek-diag]", new Date().toISOString(), event, {
-      ...extra,
-      element: el
-        ? {
-            src: el.src,
-            attr: el.getAttribute ? el.getAttribute("src") : "(none)",
-            networkState: el.networkState,
-            readyState: el.readyState,
-            currentTime: el.currentTime,
-            duration: el.duration,
-            paused: el.paused,
-            error: el.error
-              ? { code: el.error.code, message: el.error.message }
-              : null,
-          }
-        : null,
-      file: audioFile
-        ? {
-            url: audioFile.originalName,
-            mode: audioFile.mode,
-            startTime: audioFile.startTime ?? null,
-            autoplay: audioFile.autoplay ?? null,
-            recoveryAttempt: audioFile.recoveryAttempt ?? null,
-          }
-        : null,
-      state: {
-        duration,
-        currentTime,
-        playing,
-        restartInFlight,
-        restartRequestedAt,
-      },
-    });
-  }
 
   // Helper function to load saved volume
   function loadSavedVolume() {
@@ -168,14 +130,7 @@
     // error is a genuine stream failure again.
     player.addEventListener("loadstart", () => {
       restartInFlight = false;
-      diag("element loadstart");
     });
-
-    player.addEventListener("loadedmetadata", () =>
-      diag("element loadedmetadata"),
-    );
-    player.addEventListener("playing", () => diag("element playing"));
-    player.addEventListener("emptied", () => diag("element emptied"));
 
     player.addEventListener("timeupdate", () => {
       currentTime = player.currentTime;
@@ -225,12 +180,19 @@
     });
 
     player.addEventListener("error", () => {
-      diag("media error", {});
       console.error("[Player] Audio error:", player.error);
       const code = player.error?.code ?? 0;
 
-      // The app released the source for a seek restart it has not answered
-      // yet: this is the abort, reported before any source exists.
+      // A source released for a seek restart raises this after `emptied`. It
+      // belongs to the request the seek dropped, not to the file.
+      if (reloading) {
+        console.info(
+          "[Player] Audio error (ignored: source released for the seek)",
+        );
+        return;
+      }
+      // The app released the source and has not answered yet: this is that
+      // abort, reported before any source exists.
       if (restartInFlight) return;
       if (audioFile?.mode !== "stream" || !audioFile.originalName) return;
       if ((audioFile.recoveryAttempt ?? 0) >= 1) return;
@@ -332,7 +294,6 @@
     }
 
     const player = audio;
-    diag("togglePlay");
     if (!player.src) {
       if (audioFile.mode === "stream") {
         // A seek restart cleared the source and the app has not answered yet.
@@ -388,8 +349,6 @@
       return;
     }
     const time = percent * duration;
-
-    diag("seek click", { target: time, loading: isLoadingRange() });
 
     if (isLoadingRange()) {
       restartStreamAt(time, playing);
@@ -506,7 +465,6 @@
 
     restartInFlight = true;
     restartRequestedAt = Date.now();
-    diag("restartStreamAt", { target, autoPlay });
     requestSeekRestart(target, autoPlay, true);
   }
 
@@ -518,9 +476,7 @@
    * @param {boolean} resetSource clear the current source before asking
    */
   function requestSeekRestart(time, autoPlay, resetSource) {
-    diag("requestSeekRestart enter", { resetSource, time, autoPlay });
     if (!audioFile?.originalName) {
-      diag("requestSeekRestart aborted", { reason: "no file" });
       return;
     }
     const path = audioFile.originalName;
@@ -531,20 +487,19 @@
       player.load();
       playing = false;
       isPlaying = playing;
-      duration = 0;
+      // `duration` is kept: the reloaded source reports it again, and the bar
+      // should not disappear while that happens.
+      reloading = true;
       metadataLoaded = false;
     }
     lastKnownTime = time;
     currentTime = time;
     if (ontimeupdate) ontimeupdate(time);
 
-    diag("requestSeekRestart", { resetSource, time, autoPlay });
     untrack(() => {
-      const count = seekRequestListeners.size;
       for (const listener of seekRequestListeners) {
         listener({ path, time, playing: autoPlay });
       }
-      diag("requestSeekRestart notified", { listenerCount: count });
     });
   }
 
@@ -605,6 +560,7 @@
       isPlaying = playing;
       currentTime = 0;
       duration = 0;
+      reloading = false;
       pendingSeekTime = null;
       pendingSeekAutoplay = false;
       metadataLoaded = false;
@@ -625,6 +581,7 @@
       ? /** @type {number} */ (audioFile.startTime)
       : null;
     player.src = audioFile.url; // set with original string (browser will resolve)
+    reloading = false;
     playing = false;
     isPlaying = playing;
     currentTime = 0;
@@ -704,8 +661,13 @@
   >
     <div
       class="progress"
+      class:reloading
       style={`width: ${duration ? (currentTime / duration) * 100 : 0}%`}
-    ></div>
+    >
+      {#if reloading}
+        <span class="reload-spinner" aria-hidden="true"></span>
+      {/if}
+    </div>
   </div>
 
   <div class="controls">
@@ -756,6 +718,9 @@
     <div class="time-volume">
       <div class="time">
         {formatTimeDisplay(currentTime)} / {formatTimeDisplay(duration)}
+        {#if reloading}
+          <span class="reload-note">loading…</span>
+        {/if}
       </div>
       <div class="volume">
         <svg
@@ -806,10 +771,42 @@
   }
 
   .progress {
+    position: relative;
     height: 100%;
     background: var(--color-primary);
     width: 0%;
     transition: width 0.1s;
+  }
+
+  /* The source is being fetched again after a seek: keep the position, show
+     that work is happening instead of looking like a failed player. */
+  .progress.reloading {
+    background: color-mix(in srgb, var(--color-primary) 55%, transparent);
+  }
+
+  .reload-spinner {
+    position: absolute;
+    top: 50%;
+    right: -6px;
+    width: 10px;
+    height: 10px;
+    margin-top: -5px;
+    border: 2px solid var(--color-primary);
+    border-top-color: transparent;
+    border-radius: 50%;
+    animation: reload-spin 0.8s linear infinite;
+  }
+
+  @keyframes reload-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  .reload-note {
+    margin-left: 6px;
+    opacity: 0.7;
+    font-size: 12px;
   }
 
   .controls {
