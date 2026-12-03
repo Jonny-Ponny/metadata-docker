@@ -855,11 +855,12 @@ describe("Player", () => {
     await tick();
     expect(audio.play).not.toHaveBeenCalled();
     expect(audio.src).toBe("");
-    // A repeat of the restart at the position on screen, not a request to play.
+    // A restart at the position on screen, asked to play: pressing play must
+    // actually start the track, not merely re-request it.
     expect(seekRequests().at(-1)).toEqual({
       path: "Albums/song.mp3",
       time: 30,
-      playing: false,
+      playing: true,
     });
   });
 
@@ -1001,6 +1002,39 @@ describe("Player", () => {
         container.querySelector(".progress")
       ).classList.contains("reloading"),
     ).toBe(true);
+  });
+
+  it("restarts on seek and play even when the element reports not loading", async () => {
+    const { component } = await render(Player, {
+      props: {
+        audioFile: {
+          ...audioFile,
+          url: "/api/audio/stream?token=old",
+          originalName: "Albums/song.mp3",
+          mode: "stream",
+        },
+      },
+    });
+    component.onStreamSeekRequest((request) => seekRequestCalls.push(request));
+    const audio = currentAudio();
+    audio.duration = 100;
+    audio.emit("loadedmetadata");
+    audio.networkState = 2;
+    component.seekToTime(40);
+    await tick();
+
+    // After the dropped request reports its error, the element can say it is
+    // not loading while it still has no source. Neither action may become a
+    // no-op there.
+    audio.networkState = 0;
+    audio.duration = 0;
+    component.seekToTime(10);
+    expect(seekRequests().at(-1)).toMatchObject({ time: 10 });
+
+    component.togglePlay();
+    await tick();
+    expect(seekRequests().at(-1)).toMatchObject({ time: 10, playing: true });
+    expect(audio.play).not.toHaveBeenCalled();
   });
 
   it("moves the progress bar during a restart the app has not answered", async () => {
