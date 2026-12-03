@@ -142,9 +142,22 @@
     // A new source taken by the app ends the restart window: from here on an
     // error is a genuine stream failure again.
     player.addEventListener("loadstart", () => {
+      /** @type {any} */ (window).__stallLog?.("LOADSTART", {
+        attr: player.getAttribute("src"),
+        networkState: player.networkState,
+      });
       restartInFlight = false;
       restartSourceStarted = true;
     });
+    for (const event of ["emptied", "abort", "stalled", "suspend", "playing"]) {
+      player.addEventListener(event, () => {
+        /** @type {any} */ (window).__stallLog?.(event.toUpperCase(), {
+          attr: player.getAttribute("src"),
+          networkState: player.networkState,
+          readyState: player.readyState,
+        });
+      });
+    }
 
     // The window a seek restart opens must close on its own. The app normally
     // answers in well under a second even on a slow link; if the answer never
@@ -208,6 +221,20 @@
     });
 
     player.addEventListener("error", () => {
+      // TEMP DIAGNOSTICS - remove once the stall is understood.
+      /** @type {any} */ (window).__stallLog?.("ERROR", {
+        code: player.error?.code,
+        attr: player.getAttribute("src"),
+        src: player.src,
+        currentSrc: player.currentSrc,
+        networkState: player.networkState,
+        readyState: player.readyState,
+        reloading,
+        restartInFlight,
+        restartRequestedAt,
+        restartSourceStarted,
+        loadReq: /** @type {any} */ (window).__loadReq,
+      });
       console.error("[Player] Audio error:", player.error);
       const code = player.error?.code ?? 0;
 
@@ -326,6 +353,13 @@
     // A stream without a playable source cannot start: the app owns the token,
     // so Play asks it for a restart at the position on screen instead of
     // reviving an aborted URL the element rejects ("not suitable").
+    /** @type {any} */ (window).__stallLog?.("PRESS_PLAY", {
+      playing,
+      src: player.getAttribute("src"),
+      canStart: canStartStream(),
+      error: player.error?.code,
+      networkState: player.networkState,
+    });
     if (!canStartStream()) {
       openRestartWindow();
       reloading = true;
@@ -384,11 +418,21 @@
       return;
     }
     const time = percent * duration;
+    /** @type {any} */ (window).__stallLog?.("CLICK_SEEK", {
+      percent,
+      duration,
+      src: player.getAttribute("src"),
+      canStart: canStartStream(),
+      error: player.error?.code,
+      networkState: player.networkState,
+      restartPending: isRestartPending(),
+    });
 
-    // Whatever state the element reports, a stream without a source cannot
-    // take a `currentTime` jump: nothing would happen and the player would look
-    // frozen. A restart is the only way to move a stream that has none.
-    if (isLoadingRange() || !player.getAttribute?.("src")) {
+    // A restart is the last resort, not the first: it drops the request the
+    // browser is holding open, and on a slow link that is what leaves the
+    // element refusing every source after it. While the stream has data to
+    // move within, a plain jump is enough and costs no request.
+    if (!canSeekWithinSource()) {
       restartStreamAt(time, playing);
       return;
     }
@@ -460,6 +504,18 @@
   function isLoadingRange() {
     if (!audio || audioFile?.mode !== "stream") return false;
     return audio.networkState === 2; /* NETWORK_LOADING */
+  }
+  /**
+   * Whether the element can move its position in place, without the app
+   * dropping and re-requesting the stream. It needs a source it has not
+   * failed and enough data buffered around the new position: with less, a
+   * `currentTime` jump only queues a fetch and the player looks frozen.
+   * @returns {boolean}
+   */
+  function canSeekWithinSource() {
+    if (!audio || !audio.getAttribute?.("src")) return false;
+    if (audio.error) return false;
+    return audio.readyState >= 3; /* HAVE_FUTURE_DATA */
   }
   /**
    * Whether the element holds a stream source it has not rejected. That is
@@ -630,20 +686,26 @@
       metadataLoaded = false;
     }
 
-    if (isLoadingRange()) {
+    // If the duration is unknown there is nothing to jump to yet: remember the
+    // target and let `loadedmetadata` apply it, whether or not data has
+    // buffered.
+    if (!duration && player.readyState < 1) {
+      pendingSeekTime = timeInSeconds;
+      pendingSeekAutoplay = true;
+      return true;
+    }
+
+    // A restart is the last resort, not the first: it drops the request the
+    // browser is holding open, and on a slow link that is what leaves the
+    // element refusing every source after it. A source that is merely still
+    // loading is fine, and data that has buffered can be moved within.
+    if (!canSeekWithinSource()) {
       // A lyric/jump seek asks to play; keep the track paused otherwise.
       restartStreamAt(timeInSeconds, playing || shouldAutoPlay);
       return true;
     }
 
-    // If the duration isn't known yet, remember the target; the single
-    // loadedmetadata handler resolves it once the metadata arrives.
-    if (!duration && player.readyState < 1) {
-      pendingSeekTime = timeInSeconds;
-      pendingSeekAutoplay = true;
-    } else {
-      doSeekAndPlay(timeInSeconds);
-    }
+    doSeekAndPlay(timeInSeconds);
     return true;
   }
 
