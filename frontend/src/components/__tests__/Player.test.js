@@ -25,7 +25,31 @@ class FakeAudio {
     this.play = vi.fn().mockResolvedValue(undefined);
     this.pause = vi.fn();
     this.load = vi.fn();
+    /** @type {Record<string, string>} */
+    this.attributes = {};
     FakeAudio.instances.push(this);
+    /** An attribute write is a property write, as on a real element. */
+    const self = this;
+    Object.defineProperty(this, "src", {
+      get() {
+        return self.attributes.src ?? "";
+      },
+      set(/** @type {string} */ value) {
+        self.attributes.src = value;
+      },
+      enumerable: true,
+      configurable: true,
+    });
+  }
+
+  /**
+   * The attributes set on the element, so `getAttribute("src")` tells a
+   * cleared source apart from an assigned one, as in the browser.
+   * @param {string} name
+   * @returns {string | null}
+   */
+  getAttribute(name) {
+    return this.attributes[name] ?? null;
   }
 
   /**
@@ -793,6 +817,92 @@ describe("Player", () => {
       time: 30,
       playing: false,
     });
+  });
+
+  it("does not reuse the old URL when play is pressed during a restart", async () => {
+    const { component } = render(Player, {
+      props: {
+        audioFile: {
+          ...audioFile,
+          url: "/api/audio/stream?token=old",
+          originalName: "Albums/song.mp3",
+          mode: "stream",
+        },
+      },
+    });
+    const audio = currentAudio();
+    audio.duration = 100;
+    audio.emit("loadedmetadata");
+    audio.networkState = 2;
+
+    component.seekToTime(30);
+    await tick();
+    expect(audio.src).toBe("");
+
+    // The app has not answered yet; pressing play must not refetch the stale
+    // token URL, which the element rejects as an unsuitable resource.
+    audio.play.mockClear();
+    component.togglePlay();
+    await tick();
+    expect(audio.play).not.toHaveBeenCalled();
+    expect(audio.src).toBe("");
+  });
+
+  it("asks the app again when a seek arrives while a restart is pending", async () => {
+    const { component } = render(Player, {
+      props: {
+        audioFile: {
+          ...audioFile,
+          url: "/api/audio/stream?token=old",
+          originalName: "Albums/song.mp3",
+          mode: "stream",
+        },
+      },
+    });
+    component.onStreamSeekRequest((request) => seekRequestCalls.push(request));
+    const audio = currentAudio();
+    audio.duration = 100;
+    audio.emit("loadedmetadata");
+    audio.networkState = 2;
+
+    component.seekToTime(30);
+    await tick();
+    expect(component.isRestartPending()).toBe(true);
+    expect(seekRequests()).toHaveLength(1);
+
+    // The first request is still crawling; a second seek supersedes it with a
+    // new one instead of waiting for it.
+    component.seekToTime(55);
+    await tick();
+    expect(seekRequests().map((request) => request.time)).toEqual([30, 55]);
+  });
+
+  it("moves the progress bar during a restart the app has not answered", async () => {
+    const { component } = render(Player, {
+      props: {
+        audioFile: {
+          ...audioFile,
+          url: "/api/audio/stream?token=old",
+          originalName: "Albums/song.mp3",
+          mode: "stream",
+        },
+      },
+    });
+    component.onStreamSeekRequest((request) => seekRequestCalls.push(request));
+    const audio = currentAudio();
+    audio.duration = 100;
+    audio.emit("loadedmetadata");
+    audio.networkState = 2;
+    // The restart cleared the source, so the element reports no src.
+    audio.getAttribute = () => null;
+
+    component.seekToTime(30);
+    await tick();
+
+    // A try-again supersedes the pending request with the new position.
+    component.seekToTime(45);
+    await tick();
+    expect(seekRequests().map((request) => request.time)).toEqual([30, 45]);
   });
 
   it("clamps a seek to the track duration", () => {

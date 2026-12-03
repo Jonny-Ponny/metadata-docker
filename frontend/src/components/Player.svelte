@@ -258,6 +258,10 @@
     }
 
     const player = audio;
+    // The stream restart clears the source on purpose until the app hands back
+    // a fresh token URL. Reusing the old one would fetch the request that the
+    // seek was meant to abort, and the element rejects a cleared stream anyway.
+    if (!player.src && audioFile.mode === "stream") return;
     if (!player.src) {
       player.src = audioFile.url;
     }
@@ -282,20 +286,28 @@
   }
 
   /**
+   * Clicking the progress bar is an explicit position request: it moves the
+   * track there and does not start or stop playback. While the stream is still
+   * loading that jump has to restart the source, or the element would ignore it
+   * and keep waiting on the current request.
    * @param {MouseEvent} e
    */
   function seek(e) {
-    if (!audio || !duration) {
+    if (!audio) {
       return;
     }
     const player = audio;
     const target = /** @type {HTMLElement} */ (e.currentTarget);
     const rect = target.getBoundingClientRect();
     const percent = (e.clientX - rect.left) / rect.width;
+
+    // `duration` is unknown until the metadata arrives, so a click before that
+    // can only repeat the pending position the app already restarts from.
+    if (!duration) {
+      return;
+    }
     const time = percent * duration;
 
-    // A click on the bar is an explicit position request, not "play": keep the
-    // clock as it is.
     if (isLoadingRange()) {
       restartStreamAt(time, playing);
       return;
@@ -356,6 +368,17 @@
   }
 
   /**
+   * Whether the stream is waiting on a reload the app has not answered yet:
+   * `restartStreamAt` cleared the source and the new URL has not arrived. A
+   * try-again during that wait must not restart again (several restarts in a
+   * row would keep dropping the request), so it goes to the app instead.
+   * @returns {boolean}
+   */
+  function isRestartPending() {
+    return isLoadingRange() && !audio?.getAttribute?.("src");
+  }
+
+  /**
    * Abort the outstanding stream request and hand the track back to the app to
    * start again at *time*. The same as selecting the file: clearing the source
    * closes the connection, so a slow first chunk cannot keep the player
@@ -369,30 +392,50 @@
 
     const limit = player.duration || duration;
     const target = Math.max(0, Math.min(timeInSeconds, limit || 0));
-    const path = audioFile.originalName;
 
-    player.pause();
-    player.src = "";
-    player.load();
-    metadataLoaded = false;
     pendingSeekTime = target;
     pendingSeekAutoplay = autoPlay;
     shouldAutoPlay = false;
-    playing = false;
-    isPlaying = playing;
     lastKnownPlaying = autoPlay;
-    duration = 0;
     // `lastKnownTime` is written before `currentTime` so a feedback loop
     // fails loudly on a non-reactive plain variable instead of spinning on
     // `currentTime`.
     lastKnownTime = target;
+    // Move the bar straight away; the metadata of the reloaded source is what
+    // would otherwise leave the player looking stuck at the old position.
     currentTime = target;
     if (ontimeupdate) ontimeupdate(target);
 
-    const shouldPlay = autoPlay;
+    requestSeekRestart(target, autoPlay, true);
+  }
+
+  /**
+   * Ask the app (which owns the audio token) to start this track again at
+   * *time*.
+   * @param {number} time
+   * @param {boolean} autoPlay
+   * @param {boolean} resetSource clear the current source before asking
+   */
+  function requestSeekRestart(time, autoPlay, resetSource) {
+    if (!audioFile?.originalName) return;
+    const path = audioFile.originalName;
+    if (resetSource && audio) {
+      const player = audio;
+      player.pause();
+      player.src = "";
+      player.load();
+      playing = false;
+      isPlaying = playing;
+      duration = 0;
+      metadataLoaded = false;
+    }
+    lastKnownTime = time;
+    currentTime = time;
+    if (ontimeupdate) ontimeupdate(time);
+
     untrack(() => {
       for (const listener of seekRequestListeners) {
-        listener({ path, time: target, playing: shouldPlay });
+        listener({ path, time, playing: autoPlay });
       }
     });
   }
@@ -409,6 +452,13 @@
     if (!player.src) {
       player.src = audioFile.url;
       metadataLoaded = false;
+    }
+
+    if (isRestartPending()) {
+      // Already waiting for the app to hand this track back; asking again lets
+      // the app supersede a request that is still crawling.
+      requestSeekRestart(timeInSeconds, playing || shouldAutoPlay, false);
+      return true;
     }
 
     if (isLoadingRange()) {
@@ -528,6 +578,7 @@
     capturePlaybackState,
     togglePlay,
     isLoadingRange,
+    isRestartPending,
     getMediaElement,
     onStreamSeekRequest,
   };
