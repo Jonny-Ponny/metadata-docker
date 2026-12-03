@@ -57,6 +57,9 @@
   // restart caused, not a failed stream, and must not be recovered (which
   // would fetch the abandoned position again).
   let restartInFlight = false;
+  // Upper bound on that window. The app normally answers in well under a
+  // second even on a slow link; past this the answer is not coming.
+  const RESTART_WINDOW_MS = 15000;
   // A seek restart cleared the source and the app has not supplied the new one
   // yet. The track is still the same, so the bar keeps its position instead of
   // collapsing and looking like a failed player while the token is fetched.
@@ -66,6 +69,16 @@
   // times while the new request crawls (see `isAbortOfRestart`).
   /** @type {number | null} */
   let restartRequestedAt = null;
+  // The source the app supplied for that restart. The window stays open while
+  // the element is still on it: an error there can be the dropped request's
+  // abort, which browsers report late. Once the element moves to another
+  // source, the error belongs to that one.
+  /** @type {string | null} */
+  let restartWindowSource = null;
+  // The element started loading the source the app supplied for that restart.
+  // A request it never starts leaves the player exactly where it was: no
+  // source it can play and no event to wait for.
+  let restartSourceStarted = $state(false);
   let pendingSeekAutoplay = false;
   let shouldAutoPlay = $state(false);
   // Set once the source is loaded and cleared again when a new one starts, so
@@ -130,7 +143,22 @@
     // error is a genuine stream failure again.
     player.addEventListener("loadstart", () => {
       restartInFlight = false;
+      restartSourceStarted = true;
     });
+
+    // The window a seek restart opens must close on its own. The app normally
+    // answers in well under a second even on a slow link; if the answer never
+    // comes (stalled or refused), everything below would keep treating this
+    // track's errors as "ignored" and the player would stay dead until
+    // another file is selected.
+    const expireRestartWindow = setInterval(() => {
+      if (restartRequestedAt === null) return;
+      if (Date.now() - restartRequestedAt < RESTART_WINDOW_MS) return;
+      restartInFlight = false;
+      reloading = false;
+      restartRequestedAt = null;
+      restartWindowSource = null;
+    }, 1000);
 
     player.addEventListener("timeupdate", () => {
       currentTime = player.currentTime;
@@ -196,7 +224,7 @@
       }
       if (audioFile?.mode !== "stream" || !audioFile.originalName) return;
       if ((audioFile.recoveryAttempt ?? 0) >= 1) return;
-      if (isRestartPending()) return;
+      if (isRestartPending() && isRestartWindowOpen()) return;
       if (isAbortOfRestart(player, code)) return;
 
       // Clearing the source in stop() can also raise an error. That is not a
@@ -279,6 +307,7 @@
     player.addEventListener("stalled", handleStalled);
 
     return () => {
+      clearInterval(expireRestartWindow);
       player.pause();
       player.src = "";
       window.removeEventListener("lyrics-seek", handleLyricsSeek);
@@ -294,16 +323,23 @@
     }
 
     const player = audio;
-    // Without a source there is nothing to play. A stream gets its source from
-    // the app (it owns the token), so Play asks for a restart at the position
-    // on screen instead of reviving the aborted URL, which the element rejects.
+    // A stream without a playable source cannot start: the app owns the token,
+    // so Play asks it for a restart at the position on screen instead of
+    // reviving an aborted URL the element rejects ("not suitable").
+    if (!hasStreamSource()) {
+      openRestartWindow();
+      reloading = true;
+      // Resume where the track stands, not at 0: `lastKnownTime` is updated by
+      // every `timeupdate`, and the element knows the position even before the
+      // bar has been told about it.
+      requestSeekRestart(
+        Math.max(lastKnownTime, player.currentTime || 0),
+        true,
+        true,
+      );
+      return;
+    }
     if (!player.src) {
-      if (audioFile.mode === "stream") {
-        restartInFlight = true;
-        restartRequestedAt = Date.now();
-        requestSeekRestart(lastKnownTime, true, false);
-        return;
-      }
       player.src = audioFile.url;
     }
 
@@ -416,7 +452,7 @@
    * @param {number} code MEDIA_ERR_*
    */
   function isAbortOfRestart(player, code) {
-    if (restartRequestedAt === null) return false;
+    if (!isRestartWindowOpen()) return false;
     if (code === 4 /* MEDIA_ERR_SRC_NOT_SUPPORTED */) return true;
     return code === 3 /* MEDIA_ERR_DECODE */ && player.readyState < 1;
   }
@@ -425,16 +461,63 @@
     if (!audio || audioFile?.mode !== "stream") return false;
     return audio.networkState === 2; /* NETWORK_LOADING */
   }
+  /**
+   * Whether the element holds a stream source it has not rejected. That is
+   * narrower than "ready to move": a source can still be loading (which only
+   * rules out a `currentTime` jump, see `isLoadingRange`) and is a perfectly
+   * good thing to play. A missing source, or one the browser failed (its
+   * `error` stays set until a new source is assigned), needs the app's fresh
+   * token URL instead.
+   * @returns {boolean}
+   */
+  function hasStreamSource() {
+    if (audioFile?.mode !== "stream") return true;
+    if (!audio) return false;
+    if (!audio.getAttribute?.("src")) return false;
+    return !audio.error;
+  }
 
   /**
-   * Whether the stream is waiting on a reload the app has not answered yet:
-   * `restartStreamAt` cleared the source and the new URL has not arrived. A
-   * try-again during that wait must not restart again (several restarts in a
-   * row would keep dropping the request), so it goes to the app instead.
+   * Whether the stream is waiting on a reload the app has not answered yet.
+   * A browser reports that as loading, idle or neither with no source, so the
+   * network state cannot decide it: no source on a stream is waiting. The app
+   * uses this to know whether it still has to supply one.
    * @returns {boolean}
    */
   function isRestartPending() {
-    return isLoadingRange() && !audio?.getAttribute?.("src");
+    if (audioFile?.mode !== "stream") return false;
+    if (!audio?.getAttribute?.("src")) return true;
+    // A source that was assigned but never started loading is not playing
+    // either: the element is holding a request it never began.
+    return !restartSourceStarted;
+  }
+
+  /**
+   * Open the window for a restart about to be requested.
+   */
+  function openRestartWindow() {
+    restartInFlight = true;
+    restartRequestedAt = Date.now();
+    restartWindowSource = null;
+  }
+
+  /**
+   * Whether an error now belongs to the request a seek restart dropped. That
+   * is only true while the restart is still unanswered: past the window, or
+   * once the app has supplied a source, an error is the track's own again.
+   * Treating it as an abort forever would silence every later failure of the
+   * track, including the one that would recover it.
+   * @returns {boolean}
+   */
+  function isRestartWindowOpen() {
+    if (restartRequestedAt === null) return false;
+    const source = audio?.getAttribute?.("src") ?? null;
+    // The element is on a different source than the one the app supplied for
+    // this restart: whatever it reports now is about that source.
+    if (source && restartWindowSource && source !== restartWindowSource) {
+      return false;
+    }
+    return Date.now() - restartRequestedAt < RESTART_WINDOW_MS;
   }
 
   /**
@@ -467,9 +550,7 @@
     // would otherwise leave the player looking stuck at the old position.
     currentTime = target;
     if (ontimeupdate) ontimeupdate(target);
-
-    restartInFlight = true;
-    restartRequestedAt = Date.now();
+    openRestartWindow();
     requestSeekRestart(target, autoPlay, true);
   }
 
@@ -517,13 +598,13 @@
       return false;
     }
     const player = audio;
-    // Without a source a stream cannot be moved: put the old URL back and it
-    // refetches the request the last seek dropped (and the element rejects
-    // it). Ask the app for a restart instead, whenever the element has no
-    // source, whatever network state it reports.
-    if (!player.getAttribute?.("src")) {
-      restartInFlight = true;
-      restartRequestedAt = Date.now();
+    // A stream cannot be moved while the element is still attached to a
+    // request the browser has given up on: Firefox keeps that `src` until it
+    // fails the request, and both a `currentTime` jump and play() on it are
+    // rejected as "not suitable". Ask the app for a fresh source whenever the
+    // stream is not in a state that can be moved.
+    if (!hasStreamSource()) {
+      openRestartWindow();
       requestSeekRestart(timeInSeconds, playing || shouldAutoPlay, false);
       return true;
     }
@@ -569,6 +650,7 @@
       currentTime = 0;
       duration = 0;
       reloading = false;
+      restartInFlight = false;
       pendingSeekTime = null;
       pendingSeekAutoplay = false;
       metadataLoaded = false;
@@ -589,7 +671,16 @@
       ? /** @type {number} */ (audioFile.startTime)
       : null;
     player.src = audioFile.url; // set with original string (browser will resolve)
+    // The app answered the restart, so it is no longer waiting for a source.
+    // The dropped request's abort can still be reported, so
+    // `restartWindowSource` keeps that error attributed to the request it
+    // belongs to rather than to the new source.
+    restartInFlight = false;
     reloading = false;
+    restartSourceStarted = false;
+    if (restartRequestedAt !== null) {
+      restartWindowSource = player.getAttribute?.("src") ?? null;
+    }
     playing = false;
     isPlaying = playing;
     currentTime = 0;
