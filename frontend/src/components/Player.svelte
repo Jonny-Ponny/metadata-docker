@@ -34,6 +34,13 @@
   let pendingSeekTime = null;
   let pendingSeekAutoplay = false;
   let shouldAutoPlay = $state(false);
+  // Set once the source is loaded and cleared again when a new one starts, so
+  // a reload that never reaches `loadedmetadata` can be recovered from.
+  let metadataLoaded = false;
+  // The last time and play state the browser reported for the source that
+  // failed to load, used when it never reported anything at all.
+  let lastKnownTime = 0;
+  let lastKnownPlaying = false;
 
   const VOLUME_STORAGE_KEY = "player-volume";
 
@@ -87,6 +94,7 @@
 
     player.addEventListener("timeupdate", () => {
       currentTime = player.currentTime;
+      lastKnownTime = player.currentTime;
       if (ontimeupdate) ontimeupdate(currentTime);
 
       // Dispatch event for lyrics editor
@@ -98,6 +106,7 @@
 
     player.addEventListener("loadedmetadata", () => {
       duration = player.duration;
+      metadataLoaded = true;
       const pendingSeek = pendingSeekTime;
       const pendingAutoplay = pendingSeekAutoplay;
       pendingSeekTime = null;
@@ -138,12 +147,17 @@
       const source = player.getAttribute?.("src") ?? player.src;
       if (!source) return;
 
+      // Before any metadata arrived the element has no position, so fall back
+      // to what the previous source reported.
+      const time = metadataLoaded ? player.currentTime : lastKnownTime;
+      const wasPlaying = metadataLoaded ? playing : lastKnownPlaying;
+
       window.dispatchEvent(
         new CustomEvent("stream-playback-error", {
           detail: {
             path: audioFile.originalName,
-            time: player.currentTime,
-            playing,
+            time,
+            playing: wasPlaying,
             recoveryAttempt: (audioFile.recoveryAttempt ?? 0) + 1,
           },
         }),
@@ -180,14 +194,37 @@
       }
     };
 
+    // A stream that never reaches `loadedmetadata` does not always raise an
+    // error event; Firefox shows it as a stalled request that only ends when
+    // the element's load timeout expires. Recover on the first `stalled`
+    // instead of waiting for the whole file to trickle in.
+    const handleStalled = () => {
+      if (audioFile?.mode !== "stream" || !audioFile.originalName) return;
+      if ((audioFile.recoveryAttempt ?? 0) >= 1) return;
+      if (metadataLoaded) return;
+
+      window.dispatchEvent(
+        new CustomEvent("stream-playback-error", {
+          detail: {
+            path: audioFile.originalName,
+            time: lastKnownTime,
+            playing: lastKnownPlaying,
+            recoveryAttempt: (audioFile.recoveryAttempt ?? 0) + 1,
+          },
+        }),
+      );
+    };
+
     window.addEventListener("lyrics-seek", handleLyricsSeek);
     window.addEventListener("get-current-time", handleGetCurrentTime);
+    player.addEventListener("stalled", handleStalled);
 
     return () => {
       player.pause();
       player.src = "";
       window.removeEventListener("lyrics-seek", handleLyricsSeek);
       window.removeEventListener("get-current-time", handleGetCurrentTime);
+      player.removeEventListener("stalled", handleStalled);
     };
   });
 
@@ -205,10 +242,12 @@
     if (playing) {
       player.pause();
       playing = false;
+      lastKnownPlaying = false;
     } else {
       try {
         await player.play();
         playing = true;
+        lastKnownPlaying = true;
       } catch (err) {
         console.error("[Player] Playback failed:", err);
         playing = false;
@@ -280,6 +319,7 @@
     const player = audio;
     if (!player.src) {
       player.src = audioFile.url;
+      metadataLoaded = false;
     }
 
     // If the duration isn't known yet, remember the target; the single
@@ -304,6 +344,7 @@
       duration = 0;
       pendingSeekTime = null;
       pendingSeekAutoplay = false;
+      metadataLoaded = false;
     }
   }
 
@@ -327,6 +368,7 @@
     pendingSeekTime = startTime;
     pendingSeekAutoplay = Boolean(audioFile.autoplay);
     shouldAutoPlay = startTime === null && wasPlaying;
+    metadataLoaded = false;
   });
 
   function getCurrentTime() {

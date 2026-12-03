@@ -1556,8 +1556,8 @@
     if ((audioFile.recoveryAttempt ?? 0) >= 1) return;
     if (streamReloadPending) return;
 
-    streamReloadPending = true;
     try {
+      streamReloadPending = true;
       await loadAudioFile(detail.path, {
         startTime: detail.time,
         autoplay: detail.playing,
