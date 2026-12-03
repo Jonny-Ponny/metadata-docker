@@ -17,6 +17,24 @@ def _audio_token(client, auth_headers, song, music_root):
     return response.get_json()["token"]
 
 
+def test_audio_token_is_unique_per_mint(client, auth_headers, audio_file, music_root):
+    # The browser treats the URL as the identity of the media resource. Two
+    # mints within one second used to encode identically, so a seek restart was
+    # handed the URL of the request it had just aborted and never attached a
+    # new source.
+    song = audio_file(".mp3")
+    relative = _relative(song, music_root)
+
+    tokens = [
+        client.post(
+            "/api/audio-token", headers=auth_headers, json={"path": relative}
+        ).get_json()["token"]
+        for _ in range(3)
+    ]
+
+    assert len(set(tokens)) == len(tokens)
+
+
 def test_audio_token_requires_auth(client, audio_file, music_root):
     song = audio_file(".mp3")
 

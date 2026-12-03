@@ -4,6 +4,7 @@ import base64
 import datetime
 import os
 import re
+import uuid
 
 import jwt
 import requests
@@ -292,10 +293,15 @@ def create_audio_token():
     except Exception as e:
         return _server_error(e)
 
+    # The browser identifies a media resource by its URL. A token with only
+    # second-resolution claims encodes to the same URL when it is minted twice
+    # within the same second, and the player would then be handed the URL of the
+    # request it just aborted. `jti` keeps every minted URL distinct.
     token = jwt.encode({
         'username': AUTH_USERNAME,
         'scope': TOKEN_SCOPE_AUDIO,
         'path': file_path,
+        'jti': uuid.uuid4().hex,
         'exp': datetime.datetime.now(datetime.timezone.utc)
         + datetime.timedelta(seconds=AUDIO_TOKEN_EXPIRE_SECONDS),
     }, JWT_SECRET_KEY, algorithm='HS256')
