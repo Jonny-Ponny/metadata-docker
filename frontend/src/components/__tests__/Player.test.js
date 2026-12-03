@@ -913,12 +913,23 @@ describe("Player", () => {
       { path: "Albums/song.mp3", time: 40, playing: false },
     ]);
 
-    // Once the app has supplied the new source, errors are real again.
+    // The app has supplied the new source, and the browser now reports the
+    // same aborted request again while the new one crawls. Recovering it
+    // would fetch the old position and drop the source that was asked for.
     await rerender({
       audioFile: { ...streamFile, url: "/api/audio/stream?token=new" },
     });
     await Promise.resolve();
     audio.emit("loadstart");
+    audio.readyState = 0;
+    audio.error = { code: 4 };
+    audio.emit("error");
+    expect(dispatched("stream-playback-error")).toEqual([]);
+    expect(audio.src).toBe("/api/audio/stream?token=new");
+
+    // A dead source with data already decoded is a real failure again.
+    audio.readyState = 2;
+    audio.error = { code: 3 };
     audio.emit("error");
     expect(dispatched("stream-playback-error")).toHaveLength(1);
   });

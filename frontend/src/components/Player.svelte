@@ -57,6 +57,11 @@
   // restart caused, not a failed stream, and must not be recovered (which
   // would fetch the abandoned position again).
   let restartInFlight = false;
+  // Stays set after the app answers a restart: the browser reports the aborted
+  // request *after* it has assigned the new source, and can report it several
+  // times while the new request crawls (see `isAbortOfRestart`).
+  /** @type {number | null} */
+  let restartRequestedAt = null;
   let pendingSeekAutoplay = false;
   let shouldAutoPlay = $state(false);
   // Set once the source is loaded and cleared again when a new one starts, so
@@ -172,15 +177,21 @@
 
     player.addEventListener("error", () => {
       console.error("[Player] Audio error:", player.error);
+      const code = player.error?.code ?? 0;
 
+      // The app released the source for a seek restart it has not answered
+      // yet: this is the abort, reported before any source exists.
       if (restartInFlight) return;
       if (audioFile?.mode !== "stream" || !audioFile.originalName) return;
       if ((audioFile.recoveryAttempt ?? 0) >= 1) return;
+      if (isRestartPending()) return;
+      if (isAbortOfRestart(player, code)) return;
 
       // Clearing the source in stop() can also raise an error. That is not a
-      // failed stream, so it must not trigger a reload.
+      // failed stream, so it must not trigger a reload. A restart is past that
+      // case, so a dead stream there is still worth one recovery.
       const source = player.getAttribute?.("src") ?? player.src;
-      if (!source) return;
+      if (!source && restartRequestedAt === null) return;
 
       // Before any metadata arrived the element has no position, so fall back
       // to what the previous source reported.
@@ -375,6 +386,21 @@
    * that state, where seeking has to start a new load instead.
    * @returns {boolean}
    */
+  /**
+   * Whether an error on a just-replaced stream is the abort of a seek restart.
+   * The browser reports the aborted request after the app has assigned the new
+   * source, and keeps reporting it until that one has data. Recovering it
+   * would fetch the position the user left and then drop the source they
+   * asked for, which is how a seek on a slow link ended in a stuck player.
+   * @param {HTMLAudioElement} player
+   * @param {number} code MEDIA_ERR_*
+   */
+  function isAbortOfRestart(player, code) {
+    if (restartRequestedAt === null) return false;
+    if (code === 4 /* MEDIA_ERR_SRC_NOT_SUPPORTED */) return true;
+    return code === 3 /* MEDIA_ERR_DECODE */ && player.readyState < 1;
+  }
+
   function isLoadingRange() {
     if (!audio || audioFile?.mode !== "stream") return false;
     return audio.networkState === 2; /* NETWORK_LOADING */
@@ -420,6 +446,7 @@
     if (ontimeupdate) ontimeupdate(target);
 
     restartInFlight = true;
+    restartRequestedAt = Date.now();
     requestSeekRestart(target, autoPlay, true);
   }
 
