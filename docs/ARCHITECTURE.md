@@ -334,16 +334,29 @@ per browser in localStorage, like `enablePlayer`; the selection effect compares
 `audioFile.mode` with the setting so toggling it reloads the current track.
 
 A seek while the element is still fetching (`networkState` `NETWORK_LOADING`)
-cannot be honoured: the element keeps waiting on its outstanding request and
-ignores further `currentTime` jumps, so on a slow link the player looked stuck.
-The player then drops its source (which closes the request, exactly like a file
-switch) and reports the target to `App.svelte` through the `onStreamSeekRequest`
-subscription. That is a callback rather than a DOM event on purpose: a bubbling
-event would re-enter `seekToTime` while it is still running. The app mints a new
-token and replays the track from the new position, pausing if it was paused.
-Every load waits for the element to fire `emptied` first, because a new `src`
-assigned while the old request is still being torn down is ignored; this is why
-switching files during a stuck seek used to load nothing at all.
+cannot always move in place: until data has buffered the element keeps waiting
+on its outstanding request and ignores further `currentTime` jumps, so on a slow
+link the player looked stuck. Restarting the source was the wrong answer for
+that: dropping it while the request is open is what left Firefox rejecting every
+later source, so the player now splits the two cases.
+
+When the element has data to jump within (`readyState >= 3`) it seeks there, even
+if its request is still open, and no new stream request is made. Only with no
+playable source, or too little data buffered, does the player drop its source
+(which closes the request, exactly like a file switch) and report the target to
+`App.svelte` through the `onStreamSeekRequest` subscription. That is a callback
+rather than a DOM event on purpose: a bubbling event would re-enter
+`seekToTime` while it is still running. The app mints a new token and replays the
+track from the new position, pausing if it was paused. Every load waits for the
+element to fire `emptied` first, because a new `src` assigned while the old
+request is still being torn down is ignored; a source that is already gone needs
+no wait. A seek before the metadata arrives is queued and applied by the
+`loadedmetadata` handler.
+
+The restart window (`reloading` / `restartInFlight` / `isRestartWindowOpen`) is
+deliberately bounded: an abort the browser reports for the dropped request is
+ignored, but the same error arriving after the window closes is the track's own
+failure and still reaches the app's once-only recovery.
 
 The lyrics panel also carries `data-player-space`: Space is the
 player key there instead of activating the focused editor button.

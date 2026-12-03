@@ -590,6 +590,29 @@ continue` (and keep the directory-level `PermissionError` handling).
       **Test:** `frontend/src/components/__tests__/Player.test.js` - `performs a
       seek requested before the metadata loads`.
 
+- [x] **B-53 (P1) Seeking a range stream restarted the source while its request
+      was still open, and the element then refused every later source.**
+      Every seek on a loading stream cleared `src` and asked the app for a
+      fresh token, so the first chunk was still being delivered when the
+      element was detached from it. On a throttled link (4G) that left the
+      element reporting `MEDIA_ERR_SRC_NOT_SUPPORTED` for the cleared source and
+      then for each new token URL, while `currentSrc` still pointed at the old
+      request. The guards added for the abort window (`reloading`,
+      `restartInFlight`, `isAbortOfRestart`) treated each failure as the seek's
+      own abort, so no recovery ran, the bar collapsed, and only selecting
+      another file recovered playback.
+      **Fix:** `seek()` and `seekToTime()` move within the source when it has
+      buffered data (`readyState >= 3`), even while its request is open, and
+      only fall back to a restart when there is no playable source or too
+      little data to jump within. A seek before the metadata still queues its
+      target. `canStartStream()` treats a source the app supplied but which never
+      started loading as unplayable, so Play asks for a fresh one instead of
+      calling `play()` on it.
+      **Tests:** `frontend/src/components/__tests__/Player.test.js` - `moves a
+      seek within the buffered source instead of restarting it`;
+      `frontend/src/__tests__/App.test.js` - `seeks in place while the stream has
+      data and restarts only when it has none`.
+
 ## Regression tests
 
 Each bug above is pinned by at least one test, so a fix cannot be reverted
@@ -648,3 +671,5 @@ silently.
 | B-49 | `frontend/src/__tests__/App.test.js` - `keeps the player usable and Space playing in the lyrics editor` |
 | B-50 | `frontend/src/utils/__tests__/lyrics.utils.test.js` - `moves past a placeholder to the next timed line`   |
 | B-51 | `test_version.py::test_a_prerelease_build_sees_the_final_release`                                                    |
+| B-53 | `frontend/src/components/__tests__/Player.test.js` - `moves a seek within the buffered source instead of restarting it` |
+|      | `frontend/src/__tests__/App.test.js` - `seeks in place while the stream has data and restarts only when it has none` |

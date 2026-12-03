@@ -91,8 +91,9 @@ healthcheck, volumes and troubleshooting.
 - **Settings → General → Stream audio with range requests** (off by default)
   loads only the parts of a track the player needs, pauses playback while the
   playing file's tags are being saved (then resumes at the same position), and
-  restarts the stream at the new position when you seek before it has finished
-  loading.
+  seeks within the loaded part of a track that is still downloading. Only a
+  seek with no data buffered at the target (or before the first chunk arrives)
+  restarts the stream at the new position.
 
 ### Metadata editing
 
