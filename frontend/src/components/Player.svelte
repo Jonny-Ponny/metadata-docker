@@ -294,15 +294,14 @@
     }
 
     const player = audio;
+    // Without a source there is nothing to play. A stream gets its source from
+    // the app (it owns the token), so Play asks for a restart at the position
+    // on screen instead of reviving the aborted URL, which the element rejects.
     if (!player.src) {
       if (audioFile.mode === "stream") {
-        // A seek restart cleared the source and the app has not answered yet.
-        // Play asks it again for the position on screen instead of reviving
-        // the aborted URL, which the element rejects. It does not force
-        // playback, like the click that restarted the stream.
         restartInFlight = true;
         restartRequestedAt = Date.now();
-        requestSeekRestart(lastKnownTime, false, false);
+        requestSeekRestart(lastKnownTime, true, false);
         return;
       }
       player.src = audioFile.url;
@@ -350,7 +349,10 @@
     }
     const time = percent * duration;
 
-    if (isLoadingRange()) {
+    // Whatever state the element reports, a stream without a source cannot
+    // take a `currentTime` jump: nothing would happen and the player would look
+    // frozen. A restart is the only way to move a stream that has none.
+    if (isLoadingRange() || !player.getAttribute?.("src")) {
       restartStreamAt(time, playing);
       return;
     }
@@ -447,7 +449,10 @@
     const player = audio;
     if (!player || !audioFile?.originalName) return;
 
-    const limit = player.duration || duration;
+    // The element reports no duration once its source is released, while the
+    // track's duration is still known and on screen; trusting the element
+    // there would clamp every seek to 0 and make the bar look dead.
+    const limit = duration || player.duration;
     const target = Math.max(0, Math.min(timeInSeconds, limit || 0));
 
     pendingSeekTime = target;
@@ -512,10 +517,13 @@
       return false;
     }
     const player = audio;
-    // A cleared stream source is waiting for the app's fresh token URL. Putting
-    // the old one back would refetch the request the restart aborted, and the
-    // element rejects it as an unsuitable resource.
-    if (isRestartPending()) {
+    // Without a source a stream cannot be moved: put the old URL back and it
+    // refetches the request the last seek dropped (and the element rejects
+    // it). Ask the app for a restart instead, whenever the element has no
+    // source, whatever network state it reports.
+    if (!player.getAttribute?.("src")) {
+      restartInFlight = true;
+      restartRequestedAt = Date.now();
       requestSeekRestart(timeInSeconds, playing || shouldAutoPlay, false);
       return true;
     }

@@ -1586,17 +1586,13 @@
     return new Promise((resolve) => {
       const player = playerComponent?.getMediaElement?.();
       if (!player) return resolve();
-      // A source the browser released for a seek restart can still be
-      // reported as loading, with its `src` already gone. `emptied` does not
-      // come for that state, so waiting would only reach the fallback below
-      // and leave the player silent for a second. It can take the new source
-      // right away.
-      if (playerComponent?.isRestartPending?.()) {
-        return resolve();
-      }
-      if (player.networkState !== 2 /* NETWORK_LOADING */) {
-        return resolve();
-      }
+      // A source released for a seek restart is gone, and the element reports
+      // that state as loading, idle or nothing at all depending on where it is
+      // in releasing it. `emptied` may not come for it either, so waiting
+      // would only reach the fallback below and leave the player silent for a
+      // second. A source that is gone can take the new one right away.
+      if (!player.getAttribute?.("src")) return resolve();
+      if (player.networkState !== 2 /* NETWORK_LOADING */) return resolve();
 
       /** @type {ReturnType<typeof setTimeout> | null} */
       let timer = null;
