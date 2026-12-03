@@ -1004,6 +1004,52 @@ describe("Player", () => {
     ).toBe(true);
   });
 
+  it("still reports a failure after the app answered a restart", async () => {
+    const { component, rerender } = render(Player, {
+      props: {
+        audioFile: {
+          ...audioFile,
+          url: "/api/audio/stream?token=old",
+          originalName: "Albums/song.mp3",
+          mode: "stream",
+        },
+      },
+    });
+    component.onStreamSeekRequest((request) => seekRequestCalls.push(request));
+    const audio = currentAudio();
+    audio.duration = 100;
+    audio.emit("loadedmetadata");
+    audio.networkState = 2;
+    component.seekToTime(40);
+    await tick();
+
+    await rerender({
+      audioFile: {
+        ...audioFile,
+        url: "/api/audio/stream?token=new",
+        originalName: "Albums/song.mp3",
+        mode: "stream",
+      },
+    });
+    await Promise.resolve();
+
+    // The request the seek dropped can report its abort late, so the restart
+    // window stays open while the element is still on the source the app
+    // supplied; that error belongs to the request, not to the file.
+    audio.error = { code: 4 };
+    audio.emit("error");
+    expect(dispatched("stream-playback-error")).toEqual([]);
+
+    // Past the wait the source is simply dead, and that must reach the app.
+    // Treating every later "not supported" as the dropped request's abort left
+    // the player dead for that track with no way back, since selecting another
+    // file was the only escape.
+    vi.setSystemTime(new Date(Date.now() + 60_000));
+    audio.error = { code: 4 };
+    audio.emit("error");
+    expect(dispatched("stream-playback-error")).toHaveLength(1);
+  });
+
   it("restarts on seek and play even when the element reports not loading", async () => {
     const { component } = await render(Player, {
       props: {

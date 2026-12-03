@@ -80,6 +80,21 @@ class FakeStreamAudio {
     /** @type {Map<string, (() => void)[]>} */
     this.listeners = new Map();
     FakeStreamAudio.instances.push(this);
+    // A single "source" on the element, as in the browser: writing `src`
+    // assigns the attribute, and clearing it removes it. The player tells a
+    // released source apart from an assigned one through that attribute.
+    const self = this;
+    Object.defineProperty(this, "src", {
+      get() {
+        return self.attributes.src ?? "";
+      },
+      set(/** @type {string} */ value) {
+        if (value) self.attributes.src = value;
+        else delete self.attributes.src;
+      },
+      enumerable: true,
+      configurable: true,
+    });
   }
 
   /**
@@ -2975,6 +2990,11 @@ describe("App", () => {
     let tokenCalls = 0;
     apiOverrides["/api/audio-token"] = () => {
       tokenCalls += 1;
+      console.log(
+        "TOKEN",
+        tokenCalls,
+        new Error().stack?.split("\n").slice(2, 6).join(" | "),
+      );
       return makeResponse({ token: `token-${tokenCalls}` });
     };
     isAuthenticated.set(true);
@@ -2987,10 +3007,12 @@ describe("App", () => {
       expect(audio.src).toBe("/api/audio/stream?token=token-1"),
     );
 
-    // The track starts playing, but its first request is still open.
+    // The track starts playing, but its first request is still open. Play on
+    // a source that has data starts it; it does not ask for another one.
     audio.duration = 100;
     audio.emit("loadedmetadata");
     audio.networkState = 2; /* NETWORK_LOADING */
+    audio.readyState = 3; /* HAVE_FUTURE_DATA */
     await fireEvent.click(screen.getByTitle("Play"));
     audio.emit("playing");
 
@@ -3011,6 +3033,46 @@ describe("App", () => {
     await waitFor(() =>
       expect(audio.src).toBe("/api/audio/stream?token=token-2"),
     );
+  });
+
+  it("asks for a seek restart again when the first one goes unanswered", async () => {
+    useFakeAudio();
+    settings.update((current) => ({ ...current, rangeStreaming: true }));
+    let tokenCalls = 0;
+    apiOverrides["/api/audio-token"] = () => {
+      tokenCalls += 1;
+      return makeResponse({ token: `token-${tokenCalls}` });
+    };
+    isAuthenticated.set(true);
+    const view = await renderAuthenticated();
+
+    await fireEvent.click(node(view, "Albums"));
+    await fireEvent.click(node(view, "Albums/song.mp3"));
+    const audio = currentStreamAudio();
+    await waitFor(() =>
+      expect(audio.src).toBe("/api/audio/stream?token=token-1"),
+    );
+    audio.duration = 100;
+    audio.emit("loadedmetadata");
+    audio.networkState = 2; /* NETWORK_LOADING */
+
+    const progress = /** @type {HTMLElement} */ (
+      view.container.querySelector(".progress-bar")
+    );
+    progress.getBoundingClientRect = () =>
+      /** @type {DOMRect} */ ({ left: 0, width: 200, top: 0, height: 3 });
+    await fireEvent.click(progress, { clientX: 150 });
+
+    // Suppose the reply never reaches the element: it keeps reporting loading
+    // with no source, which the app reads as "still waiting". Left alone the
+    // player would sit there unresponsive for that track, so a second request
+    // has to go out by itself.
+    await waitFor(() => expect(tokenCalls).toBe(2));
+    const second = audio.src;
+    // The element reports the source as assigned but never starts loading it.
+    audio.attributes = {};
+    await waitFor(() => expect(tokenCalls).toBe(3), { timeout: 4000 });
+    expect(audio.src).not.toBe(second);
   });
 
   it("reloads the current track when range streaming is toggled off", async () => {
