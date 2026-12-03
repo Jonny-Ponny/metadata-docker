@@ -114,6 +114,9 @@
    * @property {() => number} getCurrentTime
    * @property {() => { time: number, playing: boolean }} capturePlaybackState
    * @property {() => Promise<void>} togglePlay
+   * @property {() => boolean} isLoadingRange
+   * @property {() => HTMLAudioElement | null} getMediaElement
+   * @property {(fn: (detail: { path: string, time: number, playing: boolean }) => void) => () => void} onStreamSeekRequest
    */
 
   /**
@@ -1296,7 +1299,7 @@
    * @param {string} filePath
    * @param {{ startTime?: number, autoplay?: boolean, recoveryAttempt?: number }} [options]
    */
-  async function loadAudioFile(filePath, options = {}) {
+  async function loadAudioFileNow(filePath, options = {}) {
     const requestId = ++audioLoadRequest;
     audioTokenController?.abort();
     audioTokenController = null;
@@ -1426,6 +1429,9 @@
   // A batch (applying a whole album) is many sequential requests. Wait for a
   // short quiet period so the player stops once instead of once per field.
   const STREAM_RESUME_DELAY_MS = 300;
+  // Clearing the element's source leaves it loading until it fires `emptied`.
+  // A new `src` assigned before that is dropped, so wait for the event.
+  const STREAM_SOURCE_RELEASE_TIMEOUT_MS = 1000;
 
   let metadataWriteDepth = 0;
   /** @type {ReturnType<typeof setTimeout> | null} */
@@ -1527,7 +1533,7 @@
       if (audioFile?.mode !== "stream") return;
       if (audioFile.originalName !== resume.path) return;
 
-      loadAudioFile(resume.path, {
+      reloadAudioAt(resume.path, {
         startTime: resume.time,
         autoplay: resume.playing,
       });
@@ -1567,6 +1573,80 @@
       streamReloadPending = false;
     }
   }
+
+  /**
+   * The player aborted its source for a seek. Wait until it can start another:
+   * clearing the source leaves the element loading until it fires `emptied`,
+   * and assigning a new `src` before that is ignored, which is exactly how a
+   * file switch made during a stuck seek used to show no new request.
+   * @returns {Promise<void>}
+   */
+  function waitForPlayerEmpty() {
+    return new Promise((resolve) => {
+      const player = playerComponent?.getMediaElement?.();
+      if (!player) return resolve();
+      if (player.networkState !== 2 /* NETWORK_LOADING */) return resolve();
+
+      /** @type {ReturnType<typeof setTimeout> | null} */
+      let timer = null;
+      const done = () => {
+        if (timer !== null) clearTimeout(timer);
+        player.removeEventListener("emptied", done);
+        resolve();
+      };
+      player.addEventListener("emptied", done);
+      // Not every engine fires `emptied` for a cleared source.
+      timer = setTimeout(done, STREAM_SOURCE_RELEASE_TIMEOUT_MS);
+    });
+  }
+
+  /**
+   * @param {string} path
+   * @param {{ startTime?: number, autoplay?: boolean, recoveryAttempt?: number }} [options]
+   * @returns {Promise<void>}
+   */
+  async function loadAudioFile(path, options = {}) {
+    await waitForPlayerEmpty();
+    return loadAudioFileNow(path, options);
+  }
+
+  /**
+   * Play the same track again at a position the player already applied to its
+   * (now cleared) source.
+   * @param {string} path
+   * @param {{ startTime: number, autoplay: boolean, recoveryAttempt?: number }} options
+   * @returns {Promise<void>}
+   */
+  async function reloadAudioAt(path, options) {
+    await waitForPlayerEmpty();
+    if (path !== selectedFile) return;
+    return loadAudioFileNow(path, options);
+  }
+
+  /**
+   * The player dropped its source because a seek arrived while the stream was
+   * still loading. Start the same file again at that position, after any file
+   * switch the user made meanwhile has had its chance to win.
+   * @param {{ path: string, time: number, playing: boolean }} detail
+   */
+  async function handleStreamSeekRequest(detail) {
+    if (!$isAuthenticated || !$settings.rangeStreaming || !detail?.path) return;
+    if (audioFile?.originalName !== detail.path) return;
+    if (audioFile?.mode !== "stream") return;
+
+    await reloadAudioAt(detail.path, {
+      startTime: detail.time,
+      autoplay: detail.playing,
+    });
+  }
+
+  // Subscribe to the player's seek announcements. A callback instead of a DOM
+  // event: an event would re-enter the player while `seekToTime` is still
+  // running, and the second restart would abort the first one's source.
+  $effect(() => {
+    if (!playerComponent) return;
+    return playerComponent.onStreamSeekRequest(handleStreamSeekRequest);
+  });
 
   // Function to handle folder selection
   /**

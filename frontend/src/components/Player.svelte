@@ -1,6 +1,7 @@
 <!-- src/components/Player.svelte -->
 <script>
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
+  import { SvelteSet } from "svelte/reactivity";
   import { formatTimeDisplay, settings } from "../utils/index.js";
 
   /**
@@ -26,7 +27,26 @@
 
   /** @type {HTMLAudioElement | null} */
   let audio = null;
-  let playing = $state(false);
+  // Plain value, not `$state`: the template reads `isPlaying`, which is kept
+  // in sync. Playback helpers write `playing` inside event handlers, and a
+  // `$state` read there injected the caller into the component's update
+  // effects (a cross-component event dispatch then re-ran them in a loop).
+  let playing = false;
+  let isPlaying = $state(false);
+  /** @type {SvelteSet<(detail: { path: string, time: number, playing: boolean }) => void>} */
+  const seekRequestListeners = new SvelteSet();
+
+  /**
+   * The app subscribes to seek restarts instead of listening on `window`. A
+   * DOM event would call back into this component while `seekToTime` is still
+   * on the stack, clearing the source a second time and restarting again.
+   * @param {(detail: { path: string, time: number, playing: boolean }) => void} listener
+   * @returns {() => void}
+   */
+  function onStreamSeekRequest(listener) {
+    seekRequestListeners.add(listener);
+    return () => seekRequestListeners.delete(listener);
+  }
   let currentTime = $state(0);
   let duration = $state(0);
   let volume = $state(0.05);
@@ -124,16 +144,19 @@
           .play()
           .then(() => {
             playing = true;
+            isPlaying = playing;
           })
           .catch((/** @type {unknown} */ err) => {
             console.error("[Player] Auto-play failed:", err);
             playing = false;
+            isPlaying = playing;
           });
       }
     });
 
     player.addEventListener("ended", () => {
       playing = false;
+      isPlaying = playing;
     });
 
     player.addEventListener("error", () => {
@@ -242,15 +265,18 @@
     if (playing) {
       player.pause();
       playing = false;
+      isPlaying = playing;
       lastKnownPlaying = false;
     } else {
       try {
         await player.play();
         playing = true;
+        isPlaying = playing;
         lastKnownPlaying = true;
       } catch (err) {
         console.error("[Player] Playback failed:", err);
         playing = false;
+        isPlaying = playing;
       }
     }
   }
@@ -267,6 +293,14 @@
     const rect = target.getBoundingClientRect();
     const percent = (e.clientX - rect.left) / rect.width;
     const time = percent * duration;
+
+    // A click on the bar is an explicit position request, not "play": keep the
+    // clock as it is.
+    if (isLoadingRange()) {
+      restartStreamAt(time, playing);
+      return;
+    }
+
     player.currentTime = time;
     if (ontimeupdate) ontimeupdate(time);
   }
@@ -301,11 +335,66 @@
 
     if (autoPlay && !playing) {
       playing = true; // <-- optimistic update
+      isPlaying = true;
       player.play().catch((/** @type {unknown} */ err) => {
         console.error("[Player] Playback failed in seekToTime:", err);
         playing = false; // revert on failure
+        isPlaying = false;
       });
     }
+  }
+
+  /**
+   * The element cannot honour a `currentTime` jump while its current request
+   * is still loading; it simply keeps waiting on that request. Returns true in
+   * that state, where seeking has to start a new load instead.
+   * @returns {boolean}
+   */
+  function isLoadingRange() {
+    if (!audio || audioFile?.mode !== "stream") return false;
+    return audio.networkState === 2; /* NETWORK_LOADING */
+  }
+
+  /**
+   * Abort the outstanding stream request and hand the track back to the app to
+   * start again at *time*. The same as selecting the file: clearing the source
+   * closes the connection, so a slow first chunk cannot keep the player
+   * unresponsive. The app owns the audio token, so it mints the new one.
+   * @param {number} timeInSeconds
+   * @param {boolean} autoPlay
+   */
+  function restartStreamAt(timeInSeconds, autoPlay) {
+    const player = audio;
+    if (!player || !audioFile?.originalName) return;
+
+    const limit = player.duration || duration;
+    const target = Math.max(0, Math.min(timeInSeconds, limit || 0));
+    const path = audioFile.originalName;
+
+    player.pause();
+    player.src = "";
+    player.load();
+    metadataLoaded = false;
+    pendingSeekTime = target;
+    pendingSeekAutoplay = autoPlay;
+    shouldAutoPlay = false;
+    playing = false;
+    isPlaying = playing;
+    lastKnownPlaying = autoPlay;
+    duration = 0;
+    // `lastKnownTime` is written before `currentTime` so a feedback loop
+    // fails loudly on a non-reactive plain variable instead of spinning on
+    // `currentTime`.
+    lastKnownTime = target;
+    currentTime = target;
+    if (ontimeupdate) ontimeupdate(target);
+
+    const shouldPlay = autoPlay;
+    untrack(() => {
+      for (const listener of seekRequestListeners) {
+        listener({ path, time: target, playing: shouldPlay });
+      }
+    });
   }
 
   /**
@@ -322,6 +411,12 @@
       metadataLoaded = false;
     }
 
+    if (isLoadingRange()) {
+      // A lyric/jump seek asks to play; keep the track paused otherwise.
+      restartStreamAt(timeInSeconds, playing || shouldAutoPlay);
+      return true;
+    }
+
     // If the duration isn't known yet, remember the target; the single
     // loadedmetadata handler resolves it once the metadata arrives.
     if (!duration && player.readyState < 1) {
@@ -333,6 +428,14 @@
     return true;
   }
 
+  /**
+   * The audio element, so the app can wait for it to release an aborted source.
+   * @returns {HTMLAudioElement | null}
+   */
+  function getMediaElement() {
+    return audio;
+  }
+
   function stop() {
     if (audio) {
       const player = audio;
@@ -340,6 +443,7 @@
       player.src = "";
       player.load();
       playing = false;
+      isPlaying = playing;
       currentTime = 0;
       duration = 0;
       pendingSeekTime = null;
@@ -363,6 +467,7 @@
       : null;
     player.src = audioFile.url; // set with original string (browser will resolve)
     playing = false;
+    isPlaying = playing;
     currentTime = 0;
     duration = 0;
     pendingSeekTime = startTime;
@@ -416,7 +521,16 @@
   }
 
   // Expose functions to parent
-  export { seekToTime, stop, getCurrentTime, capturePlaybackState, togglePlay };
+  export {
+    seekToTime,
+    stop,
+    getCurrentTime,
+    capturePlaybackState,
+    togglePlay,
+    isLoadingRange,
+    getMediaElement,
+    onStreamSeekRequest,
+  };
 </script>
 
 <!-- Template – unchanged -->
@@ -449,11 +563,11 @@
       disabled={!$settings.enablePlayer || !audioFile}
       title={!$settings.enablePlayer
         ? "Player is disabled in settings"
-        : playing
+        : isPlaying
           ? "Pause"
           : "Play"}
     >
-      {#if playing}
+      {#if isPlaying}
         <svg
           width="16"
           height="16"

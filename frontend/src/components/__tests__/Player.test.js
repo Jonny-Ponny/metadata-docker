@@ -19,6 +19,7 @@ class FakeAudio {
     this.duration = 0;
     this.volume = 1;
     this.readyState = 0;
+    this.networkState = 0;
     /** @type {{ code: number } | null} */
     this.error = null;
     this.play = vi.fn().mockResolvedValue(undefined);
@@ -66,12 +67,53 @@ const audioFile = {
 let originalSettings;
 
 describe("Player", () => {
+  /** @type {import("vitest").MockInstance<typeof window.dispatchEvent>} */
+  let dispatchSpy;
+  /** @type {{ path: string, time: number, playing: boolean }[]} */
+  let seekRequestCalls = [];
+  /** The real dispatcher, kept because the spy only records calls. */
+  const realDispatch = window.dispatchEvent.bind(window);
+
   beforeEach(() => {
     FakeAudio.instances = [];
     vi.stubGlobal("Audio", FakeAudio);
     originalSettings = get(settings);
     settings.set({ ...originalSettings, enablePlayer: true });
+
+    // The player announces a seek restart to the app, which owns the audio
+    // token, through `window.dispatchEvent`. Spying watches every event the
+    // player emits; jsdom shares one window across this file, so a listener
+    // would be left behind for later tests.
+    seekRequestCalls = [];
+    dispatchSpy = vi
+      .spyOn(window, "dispatchEvent")
+      .mockImplementation((event) => {
+        realDispatch(/** @type {Event} */ (event));
+        return true;
+      })
+      .mockClear();
   });
+
+  /**
+   * Details of the events of *type* the player dispatched so far.
+   * @param {string} type
+   * @returns {unknown[]}
+   */
+  function dispatched(type) {
+    return dispatchSpy.mock.calls
+      .map(([event]) => /** @type {CustomEvent} */ (event))
+      .filter((event) => event instanceof CustomEvent)
+      .filter((event) => event.type === type)
+      .map((event) => event.detail);
+  }
+
+  /**
+   * Seek restarts the player reported to whoever subscribed, in order.
+   * @returns {{ path: string, time: number, playing: boolean }[]}
+   */
+  function seekRequests() {
+    return seekRequestCalls;
+  }
 
   afterEach(() => {
     settings.set(originalSettings);
@@ -154,9 +196,7 @@ describe("Player", () => {
     audio.duration = 100;
     audio.emit("loadedmetadata");
 
-    window.dispatchEvent(
-      new CustomEvent("lyrics-seek", { detail: { time: 42 } }),
-    );
+    emitToWindow(new CustomEvent("lyrics-seek", { detail: { time: 42 } }));
 
     expect(audio.currentTime).toBe(42);
     expect(audio.play).toHaveBeenCalled();
@@ -435,9 +475,17 @@ describe("Player", () => {
     });
   });
 
+  /**
+   * Dispatch a DOM event the way the app and the browser do. The spy on
+   * `window.dispatchEvent` only watches, it never forwards, so listeners have
+   * to be called by the real dispatcher.
+   * @param {CustomEvent} event
+   */
+  function emitToWindow(event) {
+    realDispatch(event);
+  }
+
   it("requests one stream recovery on an audio error", async () => {
-    const recovery = vi.fn();
-    window.addEventListener("stream-playback-error", recovery);
     const streamFile = {
       ...audioFile,
       url: "/api/audio/stream?token=old",
@@ -455,15 +503,14 @@ describe("Player", () => {
     audio.error = { code: 2 };
     audio.emit("error");
 
-    expect(recovery).toHaveBeenCalledTimes(1);
-    expect(
-      /** @type {CustomEvent} */ (recovery.mock.calls[0][0]).detail,
-    ).toEqual({
-      path: "Albums/song.mp3",
-      time: 12.5,
-      playing: true,
-      recoveryAttempt: 1,
-    });
+    expect(dispatched("stream-playback-error")).toEqual([
+      {
+        path: "Albums/song.mp3",
+        time: 12.5,
+        playing: true,
+        recoveryAttempt: 1,
+      },
+    ]);
 
     // Once the app has attempted a recovery, another error must not loop.
     await rerender({
@@ -475,19 +522,15 @@ describe("Player", () => {
     });
     audio.emit("error");
 
-    expect(recovery).toHaveBeenCalledTimes(1);
-    window.removeEventListener("stream-playback-error", recovery);
+    expect(dispatched("stream-playback-error")).toHaveLength(1);
   });
 
   it("does not recover a blob source or a stopped stream", async () => {
-    const recovery = vi.fn();
-    window.addEventListener("stream-playback-error", recovery);
-
     const blob = render(Player, { props: { audioFile } });
     const blobAudio = currentAudio();
     blobAudio.error = { code: 2 };
     blobAudio.emit("error");
-    expect(recovery).not.toHaveBeenCalled();
+    expect(dispatched("stream-playback-error")).toEqual([]);
     blob.unmount();
 
     const { component } = render(Player, {
@@ -505,13 +548,10 @@ describe("Player", () => {
     streamAudio.error = { code: 2 };
     streamAudio.emit("error");
 
-    expect(recovery).not.toHaveBeenCalled();
-    window.removeEventListener("stream-playback-error", recovery);
+    expect(dispatched("stream-playback-error")).toEqual([]);
   });
 
   it("recovers a stalled stream that never reached loadedmetadata", () => {
-    const recovery = vi.fn();
-    window.addEventListener("stream-playback-error", recovery);
     render(Player, {
       props: {
         audioFile: {
@@ -527,21 +567,17 @@ describe("Player", () => {
     audio.emit("stalled");
 
     // No metadata arrived, so the previous source's position is reused.
-    expect(recovery).toHaveBeenCalledTimes(1);
-    expect(
-      /** @type {CustomEvent} */ (recovery.mock.calls[0][0]).detail,
-    ).toEqual({
-      path: "Albums/next.mp3",
-      time: 0,
-      playing: false,
-      recoveryAttempt: 1,
-    });
-    window.removeEventListener("stream-playback-error", recovery);
+    expect(dispatched("stream-playback-error")).toEqual([
+      {
+        path: "Albums/next.mp3",
+        time: 0,
+        playing: false,
+        recoveryAttempt: 1,
+      },
+    ]);
   });
 
   it("ignores a stall once the source has loaded or was already retried", async () => {
-    const recovery = vi.fn();
-    window.addEventListener("stream-playback-error", recovery);
     const streamFile = {
       ...audioFile,
       url: "/api/audio/stream?token=old",
@@ -555,37 +591,27 @@ describe("Player", () => {
     audio.duration = 100;
     audio.emit("loadedmetadata");
     audio.emit("stalled");
-    expect(recovery).not.toHaveBeenCalled();
-
     await rerender({ audioFile: { ...streamFile, recoveryAttempt: 1 } });
     audio.emit("stalled");
-    expect(recovery).not.toHaveBeenCalled();
-    window.removeEventListener("stream-playback-error", recovery);
+
+    expect(dispatched("stream-playback-error")).toEqual([]);
   });
 
   it("broadcasts time updates and answers get-current-time", async () => {
     render(Player, { props: { audioFile } });
     const audio = currentAudio();
-    const timeListener = vi.fn();
     const timeCallback = vi.fn();
-    window.addEventListener("player-time-update", timeListener);
-
     audio.currentTime = 12.5;
     audio.emit("timeupdate");
-    window.dispatchEvent(
+    emitToWindow(
       new CustomEvent("get-current-time", {
         detail: { callback: timeCallback },
       }),
     );
     await tick();
 
-    expect(timeListener).toHaveBeenCalled();
-    expect(
-      /** @type {CustomEvent<{time: number}>} */ (timeListener.mock.calls[0][0])
-        .detail.time,
-    ).toBe(12.5);
+    expect(dispatched("player-time-update")).toContainEqual({ time: 12.5 });
     expect(timeCallback).toHaveBeenCalledWith(12.5);
-    window.removeEventListener("player-time-update", timeListener);
   });
 
   it("answers get-current-time with the live position, not the last timeupdate", () => {
@@ -598,13 +624,175 @@ describe("Player", () => {
 
     // Playback moved on, but the browser has not fired the next timeupdate yet.
     audio.currentTime = 12.7;
-    window.dispatchEvent(
+    emitToWindow(
       new CustomEvent("get-current-time", {
         detail: { callback: timeCallback },
       }),
     );
 
     expect(timeCallback).toHaveBeenCalledWith(12.7);
+  });
+
+  // The player announces a seek restart to the app, which owns the audio
+  // token. It is recorded outside the DOM: jsdom shares one `window` across
+  // this file's tests, so a listener left behind would fire for every later
+  // test (and a component's own handler must never answer it).
+  it("restarts the stream at the target when a seek arrives while it loads", () => {
+    const ontimeupdate = vi.fn();
+    const { component } = render(Player, {
+      props: {
+        audioFile: {
+          ...audioFile,
+          url: "/api/audio/stream?token=old",
+          originalName: "Albums/song.mp3",
+          mode: "stream",
+        },
+        ontimeupdate,
+      },
+    });
+    component.onStreamSeekRequest((request) => seekRequestCalls.push(request));
+    const audio = currentAudio();
+    audio.duration = 100;
+    audio.emit("loadedmetadata");
+
+    // The first chunk is still arriving, so setting currentTime would only
+    // queue another jump and the player would look stuck.
+    audio.networkState = 2;
+    expect(component.isLoadingRange()).toBe(true);
+
+    component.seekToTime(40);
+    expect(seekRequests()).toEqual([
+      { path: "Albums/song.mp3", time: 40, playing: false },
+    ]);
+    expect(audio.src).toBe("");
+    expect(audio.pause).toHaveBeenCalled();
+    expect(ontimeupdate).toHaveBeenCalledWith(40);
+
+    // Quick repeated seeks each restart with the latest target, so the
+    // abandoned request never stays in flight.
+    component.seekToTime(55);
+    expect(seekRequests().at(-1)).toEqual({
+      path: "Albums/song.mp3",
+      time: 55,
+      playing: false,
+    });
+  });
+
+  it("keeps a seek in place while the stream is not loading", () => {
+    const { component } = render(Player, {
+      props: {
+        audioFile: {
+          ...audioFile,
+          url: "/api/audio/stream?token=old",
+          originalName: "Albums/song.mp3",
+          mode: "stream",
+        },
+      },
+    });
+    component.onStreamSeekRequest((request) => seekRequestCalls.push(request));
+    const audio = currentAudio();
+    audio.duration = 100;
+    audio.emit("loadedmetadata");
+    audio.networkState = 1; /* NETWORK_IDLE */
+
+    component.seekToTime(40);
+
+    expect(seekRequests()).toEqual([]);
+    expect(audio.currentTime).toBe(40);
+    expect(component.isLoadingRange()).toBe(false);
+  });
+
+  it("restarts once per seek and ignores a stale reply", async () => {
+    /** @type {{ path: string, time: number, playing: boolean }[]} */
+    const calls = [];
+    const { component } = render(Player, {
+      props: {
+        audioFile: {
+          ...audioFile,
+          url: "/api/audio/stream?token=old",
+          originalName: "Albums/song.mp3",
+          mode: "stream",
+        },
+      },
+    });
+    component.onStreamSeekRequest((request) => calls.push(request));
+    const audio = currentAudio();
+    audio.duration = 100;
+    audio.emit("loadedmetadata");
+    audio.networkState = 2;
+
+    component.seekToTime(25);
+    await tick();
+
+    // One restart at the requested position, and the source is cleared so the
+    // element stops waiting on the request it cannot interrupt.
+    expect(calls).toEqual([
+      { path: "Albums/song.mp3", time: 25, playing: false },
+    ]);
+    // The app is about to load a new source; the old one must not be reused.
+    expect(audio.src).toBe("");
+  });
+
+  it("asks for playback to continue when a playing stream is sought", async () => {
+    const { component } = render(Player, {
+      props: {
+        audioFile: {
+          ...audioFile,
+          url: "/api/audio/stream?token=old",
+          originalName: "Albums/song.mp3",
+          mode: "stream",
+        },
+      },
+    });
+    component.onStreamSeekRequest((request) => seekRequestCalls.push(request));
+    const audio = currentAudio();
+    audio.duration = 100;
+    audio.emit("loadedmetadata");
+    await fireEvent.click(screen.getByTitle("Play"));
+    await waitFor(() => expect(screen.getByTitle("Pause")).toBeTruthy());
+
+    // The first chunk is still arriving, so the seek restarts the source.
+    audio.networkState = 2;
+    component.seekToTime(30);
+    await tick();
+
+    expect(seekRequests()).toEqual([
+      { path: "Albums/song.mp3", time: 30, playing: true },
+    ]);
+  });
+
+  it("does not resume a paused stream after a seek restart", async () => {
+    /**
+     * @type {{ path: string, time: number, playing: boolean } | null}
+     */
+    let received = null;
+    const view = render(Player, {
+      props: {
+        audioFile: {
+          ...audioFile,
+          url: "/api/audio/stream?token=old",
+          originalName: "Albums/song.mp3",
+          mode: "stream",
+        },
+      },
+    });
+    view.component.onStreamSeekRequest((request) => {
+      received = request;
+    });
+    const audio = currentAudio();
+    audio.duration = 100;
+    audio.emit("loadedmetadata");
+    audio.networkState = 2;
+
+    view.component.seekToTime(30);
+    await tick();
+
+    // Nothing had played, so the reload must not start playback either.
+    expect(received).toEqual({
+      path: "Albums/song.mp3",
+      time: 30,
+      playing: false,
+    });
   });
 
   it("clamps a seek to the track duration", () => {
