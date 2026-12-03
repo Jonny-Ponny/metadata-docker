@@ -1386,11 +1386,6 @@
         return;
       }
 
-      /** @type {any} */ (window).__stallLog?.("LOADED_SOURCE", {
-        url,
-        requestId,
-        startTime: options.startTime,
-      });
       audioFile = {
         url,
         name,
@@ -1629,11 +1624,6 @@
    * @returns {Promise<void>}
    */
   async function reloadAudioAt(path, options) {
-    /** @type {any} */ (window).__stallLog?.("RELOAD_AUDIO", {
-      path,
-      before: audioLoadRequest,
-      selectedFile,
-    });
     await waitForPlayerEmpty();
     if (path !== selectedFile) return;
     // Another load took the selection while this one waited. Starting a second
@@ -1648,7 +1638,6 @@
    * @param {{ path: string, time: number, playing: boolean }} detail
    */
   async function handleStreamSeekRequest(detail) {
-    /** @type {any} */ (window).__stallLog?.("SEEK_REQUEST", { ...detail });
     if (!$isAuthenticated || !$settings.rangeStreaming || !detail?.path) {
       return;
     }
@@ -1667,47 +1656,6 @@
       startTime: detail.time,
       autoplay: detail.playing,
     });
-  }
-
-  // TEMP DIAGNOSTICS - remove once the stall is understood.
-  /** @type {any} */ (window).__stallLog = (
-    /** @type {string} */ event,
-    /** @type {object} */ data,
-  ) => {
-    console.warn(
-      "[stall]",
-      new Date().toISOString().slice(11, 23),
-      event,
-      data,
-    );
-  };
-  // TEMP DIAGNOSTICS: see which requests the app makes and how they end.
-  const stallWindow = /** @type {any} */ (window);
-  if (!stallWindow.__stallFetch) {
-    const originalFetch = stallWindow.fetch.bind(stallWindow);
-    stallWindow.__stallFetch = true;
-    window.fetch = async (/** @type {any} */ input, init) => {
-      const url = String(input);
-      if (!url.includes("/api/audio")) return originalFetch(input, init);
-      stallWindow.__stallLog?.("FETCH_START", { url: url.slice(0, 40) });
-      const started = Date.now();
-      try {
-        const response = await originalFetch(input, init);
-        /** @type {any} */ (window).__stallLog?.("FETCH_DONE", {
-          url: url.slice(0, 40),
-          status: response.status,
-          ms: Date.now() - started,
-        });
-        return response;
-      } catch (error) {
-        /** @type {any} */ (window).__stallLog?.("FETCH_FAILED", {
-          url: url.slice(0, 40),
-          ms: Date.now() - started,
-          error: String(error),
-        });
-        throw error;
-      }
-    };
   }
 
   // Subscribe to the player's seek announcements. A callback instead of a DOM
@@ -2623,7 +2571,7 @@
     initAuth();
 
     // Add auth headers to all fetch requests
-    const originalFetch = stallWindow.fetch.bind(stallWindow);
+    const originalFetch = window.fetch.bind(window);
     window.fetch = async (url, options = {}) => {
       const headers = getAuthHeaders();
       options.headers = {

@@ -142,22 +142,9 @@
     // A new source taken by the app ends the restart window: from here on an
     // error is a genuine stream failure again.
     player.addEventListener("loadstart", () => {
-      /** @type {any} */ (window).__stallLog?.("LOADSTART", {
-        attr: player.getAttribute("src"),
-        networkState: player.networkState,
-      });
       restartInFlight = false;
       restartSourceStarted = true;
     });
-    for (const event of ["emptied", "abort", "stalled", "suspend", "playing"]) {
-      player.addEventListener(event, () => {
-        /** @type {any} */ (window).__stallLog?.(event.toUpperCase(), {
-          attr: player.getAttribute("src"),
-          networkState: player.networkState,
-          readyState: player.readyState,
-        });
-      });
-    }
 
     // The window a seek restart opens must close on its own. The app normally
     // answers in well under a second even on a slow link; if the answer never
@@ -221,20 +208,6 @@
     });
 
     player.addEventListener("error", () => {
-      // TEMP DIAGNOSTICS - remove once the stall is understood.
-      /** @type {any} */ (window).__stallLog?.("ERROR", {
-        code: player.error?.code,
-        attr: player.getAttribute("src"),
-        src: player.src,
-        currentSrc: player.currentSrc,
-        networkState: player.networkState,
-        readyState: player.readyState,
-        reloading,
-        restartInFlight,
-        restartRequestedAt,
-        restartSourceStarted,
-        loadReq: /** @type {any} */ (window).__loadReq,
-      });
       console.error("[Player] Audio error:", player.error);
       const code = player.error?.code ?? 0;
 
@@ -353,13 +326,6 @@
     // A stream without a playable source cannot start: the app owns the token,
     // so Play asks it for a restart at the position on screen instead of
     // reviving an aborted URL the element rejects ("not suitable").
-    /** @type {any} */ (window).__stallLog?.("PRESS_PLAY", {
-      playing,
-      src: player.getAttribute("src"),
-      canStart: canStartStream(),
-      error: player.error?.code,
-      networkState: player.networkState,
-    });
     if (!canStartStream()) {
       openRestartWindow();
       reloading = true;
@@ -418,15 +384,6 @@
       return;
     }
     const time = percent * duration;
-    /** @type {any} */ (window).__stallLog?.("CLICK_SEEK", {
-      percent,
-      duration,
-      src: player.getAttribute("src"),
-      canStart: canStartStream(),
-      error: player.error?.code,
-      networkState: player.networkState,
-      restartPending: isRestartPending(),
-    });
 
     // A restart is the last resort, not the first: it drops the request the
     // browser is holding open, and on a slow link that is what leaves the
