@@ -3035,7 +3035,7 @@ describe("App", () => {
     );
   });
 
-  it("asks for a seek restart again when the first one goes unanswered", async () => {
+  it("answers every restart a stalled player asks for", async () => {
     useFakeAudio();
     settings.update((current) => ({ ...current, rangeStreaming: true }));
     let tokenCalls = 0;
@@ -3063,16 +3063,20 @@ describe("App", () => {
       /** @type {DOMRect} */ ({ left: 0, width: 200, top: 0, height: 3 });
     await fireEvent.click(progress, { clientX: 150 });
 
-    // Suppose the reply never reaches the element: it keeps reporting loading
-    // with no source, which the app reads as "still waiting". Left alone the
-    // player would sit there unresponsive for that track, so a second request
-    // has to go out by itself.
+    // The app answers the restart with another source...
     await waitFor(() => expect(tokenCalls).toBe(2));
-    const second = audio.src;
-    // The element reports the source as assigned but never starts loading it.
+
+    // ...which this element never starts loading. Selecting the same file
+    // again is what recovers that in the browser, and the file browser offers
+    // no way to do it, so the user's next seek must produce a real request
+    // again: answering only the first one left a player that ignored them.
     audio.attributes = {};
-    await waitFor(() => expect(tokenCalls).toBe(3), { timeout: 4000 });
-    expect(audio.src).not.toBe(second);
+    audio.networkState = 2;
+    audio.duration = 100;
+    audio.emit("loadedmetadata");
+    await fireEvent.click(progress, { clientX: 100 });
+    await waitFor(() => expect(tokenCalls).toBe(3));
+    expect(audio.src).toBe("/api/audio/stream?token=token-3");
   });
 
   it("reloads the current track when range streaming is toggled off", async () => {

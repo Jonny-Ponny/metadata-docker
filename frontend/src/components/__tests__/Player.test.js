@@ -1004,6 +1004,43 @@ describe("Player", () => {
     ).toBe(true);
   });
 
+  it("asks for a restart again on every play while the source never loads", async () => {
+    const { component, rerender } = render(Player, {
+      props: {
+        audioFile: {
+          ...audioFile,
+          url: "/api/audio/stream?token=old",
+          originalName: "Albums/song.mp3",
+          mode: "stream",
+        },
+      },
+    });
+    component.onStreamSeekRequest((request) => seekRequestCalls.push(request));
+    const audio = currentAudio();
+    audio.duration = 100;
+    audio.emit("loadedmetadata");
+    audio.networkState = 2;
+    component.seekToTime(40);
+    await tick();
+
+    // The app answered, but this source never starts loading. Selecting the
+    // same file again is what recovers it in the browser and the file browser
+    // offers no way to, so pressing play has to ask again.
+    await rerender({
+      audioFile: {
+        ...audioFile,
+        url: "/api/audio/stream?token=new",
+        originalName: "Albums/song.mp3",
+        mode: "stream",
+      },
+    });
+    await tick();
+    const before = seekRequests().length;
+    await fireEvent.click(screen.getByTitle("Play"));
+    expect(seekRequests()).toHaveLength(before + 1);
+    expect(seekRequests().at(-1)).toMatchObject({ time: 40, playing: true });
+  });
+
   it("still reports a failure after the app answered a restart", async () => {
     const { component, rerender } = render(Player, {
       props: {
