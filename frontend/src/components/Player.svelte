@@ -74,6 +74,48 @@
 
   const VOLUME_STORAGE_KEY = "player-volume";
 
+  // TEMP DIAGNOSTICS - remove once the seek stall is understood.
+  /**
+   * @param {string} event
+   * @param {Record<string, unknown>} [extra]
+   */
+  function diag(event, extra = {}) {
+    const el = audio;
+    console.info("[seek-diag]", new Date().toISOString(), event, {
+      ...extra,
+      element: el
+        ? {
+            src: el.src,
+            attr: el.getAttribute ? el.getAttribute("src") : "(none)",
+            networkState: el.networkState,
+            readyState: el.readyState,
+            currentTime: el.currentTime,
+            duration: el.duration,
+            paused: el.paused,
+            error: el.error
+              ? { code: el.error.code, message: el.error.message }
+              : null,
+          }
+        : null,
+      file: audioFile
+        ? {
+            url: audioFile.originalName,
+            mode: audioFile.mode,
+            startTime: audioFile.startTime ?? null,
+            autoplay: audioFile.autoplay ?? null,
+            recoveryAttempt: audioFile.recoveryAttempt ?? null,
+          }
+        : null,
+      state: {
+        duration,
+        currentTime,
+        playing,
+        restartInFlight,
+        restartRequestedAt,
+      },
+    });
+  }
+
   // Helper function to load saved volume
   function loadSavedVolume() {
     try {
@@ -126,7 +168,14 @@
     // error is a genuine stream failure again.
     player.addEventListener("loadstart", () => {
       restartInFlight = false;
+      diag("element loadstart");
     });
+
+    player.addEventListener("loadedmetadata", () =>
+      diag("element loadedmetadata"),
+    );
+    player.addEventListener("playing", () => diag("element playing"));
+    player.addEventListener("emptied", () => diag("element emptied"));
 
     player.addEventListener("timeupdate", () => {
       currentTime = player.currentTime;
@@ -176,6 +225,7 @@
     });
 
     player.addEventListener("error", () => {
+      diag("media error", {});
       console.error("[Player] Audio error:", player.error);
       const code = player.error?.code ?? 0;
 
@@ -282,6 +332,7 @@
     }
 
     const player = audio;
+    diag("togglePlay");
     if (!player.src) {
       if (audioFile.mode === "stream") {
         // A seek restart cleared the source and the app has not answered yet.
@@ -337,6 +388,8 @@
       return;
     }
     const time = percent * duration;
+
+    diag("seek click", { target: time, loading: isLoadingRange() });
 
     if (isLoadingRange()) {
       restartStreamAt(time, playing);
@@ -453,6 +506,7 @@
 
     restartInFlight = true;
     restartRequestedAt = Date.now();
+    diag("restartStreamAt", { target, autoPlay });
     requestSeekRestart(target, autoPlay, true);
   }
 
@@ -464,7 +518,11 @@
    * @param {boolean} resetSource clear the current source before asking
    */
   function requestSeekRestart(time, autoPlay, resetSource) {
-    if (!audioFile?.originalName) return;
+    diag("requestSeekRestart enter", { resetSource, time, autoPlay });
+    if (!audioFile?.originalName) {
+      diag("requestSeekRestart aborted", { reason: "no file" });
+      return;
+    }
     const path = audioFile.originalName;
     if (resetSource && audio) {
       const player = audio;
@@ -480,10 +538,13 @@
     currentTime = time;
     if (ontimeupdate) ontimeupdate(time);
 
+    diag("requestSeekRestart", { resetSource, time, autoPlay });
     untrack(() => {
+      const count = seekRequestListeners.size;
       for (const listener of seekRequestListeners) {
         listener({ path, time, playing: autoPlay });
       }
+      diag("requestSeekRestart notified", { listenerCount: count });
     });
   }
 

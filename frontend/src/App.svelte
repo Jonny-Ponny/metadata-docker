@@ -1287,6 +1287,31 @@
     selectedFolder = null;
   }
 
+  // TEMP DIAGNOSTICS - remove once the seek stall is understood.
+  /**
+   * @param {string} event
+   * @param {Record<string, unknown>} [extra]
+   */
+  function diag(event, extra = {}) {
+    const el = playerComponent?.getMediaElement?.();
+    console.info("[seek-diag]", new Date().toISOString(), event, {
+      ...extra,
+      element: el
+        ? {
+            src: el.src,
+            attr: el.getAttribute ? el.getAttribute("src") : "(none)",
+            networkState: el.networkState,
+            readyState: el.readyState,
+          }
+        : null,
+      selected: selectedFile,
+      audioFile: audioFile
+        ? { url: audioFile.originalName, mode: audioFile.mode }
+        : null,
+      loadRequest: audioLoadRequest,
+    });
+  }
+
   // A newer load supersedes an older one; without this a slow blob download
   // could finish after a newer track was selected and overwrite it.
   let audioLoadRequest = 0;
@@ -1302,6 +1327,7 @@
    */
   async function loadAudioFileNow(filePath, options = {}) {
     const requestId = ++audioLoadRequest;
+    diag("loadAudioFileNow start", { filePath, requestId, options });
     audioTokenController?.abort();
     audioTokenController = null;
     // `mode` records the requested mode even if streaming falls back to a blob,
@@ -1381,11 +1407,13 @@
       }
 
       if (requestId !== audioLoadRequest) {
+        diag("loadAudioFileNow superseded", { filePath, requestId });
         // A newer selection already won; do not leak the blob URL we just made.
         if (url.startsWith("blob:")) URL.revokeObjectURL(url);
         return;
       }
 
+      diag("loadAudioFileNow assigning", { filePath, url, requestId });
       audioFile = {
         url,
         name,
@@ -1585,20 +1613,37 @@
   function waitForPlayerEmpty() {
     return new Promise((resolve) => {
       const player = playerComponent?.getMediaElement?.();
+      diag("waitForPlayerEmpty start", {
+        hasPlayer: Boolean(player),
+        restartPending: playerComponent?.isRestartPending?.(),
+      });
       if (!player) return resolve();
       // A source the browser released for a seek restart can still be
       // reported as loading, with its `src` already gone. `emptied` does not
       // come for that state, so waiting would only reach the fallback below
       // and leave the player silent for a second. It can take the new source
       // right away.
-      if (playerComponent?.isRestartPending?.()) return resolve();
-      if (player.networkState !== 2 /* NETWORK_LOADING */) return resolve();
+      if (playerComponent?.isRestartPending?.()) {
+        diag("waitForPlayerEmpty resolved", { reason: "restart pending" });
+        return resolve();
+      }
+      if (player.networkState !== 2 /* NETWORK_LOADING */) {
+        diag("waitForPlayerEmpty resolved", {
+          reason: "not loading",
+          networkState: player.networkState,
+        });
+        return resolve();
+      }
+      diag("waitForPlayerEmpty waiting for emptied", {
+        timeoutMs: STREAM_SOURCE_RELEASE_TIMEOUT_MS,
+      });
 
       /** @type {ReturnType<typeof setTimeout> | null} */
       let timer = null;
       const done = () => {
         if (timer !== null) clearTimeout(timer);
         player.removeEventListener("emptied", done);
+        diag("waitForPlayerEmpty resolved", { reason: "emptied or fallback" });
         resolve();
       };
       player.addEventListener("emptied", done);
@@ -1637,9 +1682,23 @@
    * @param {{ path: string, time: number, playing: boolean }} detail
    */
   async function handleStreamSeekRequest(detail) {
-    if (!$isAuthenticated || !$settings.rangeStreaming || !detail?.path) return;
-    if (audioFile?.originalName !== detail.path) return;
-    if (audioFile?.mode !== "stream") return;
+    diag("handleStreamSeekRequest", {
+      detail,
+      authenticated: $isAuthenticated,
+      rangeStreaming: $settings.rangeStreaming,
+    });
+    if (!$isAuthenticated || !$settings.rangeStreaming || !detail?.path) {
+      diag("seek ignored", { reason: "auth or setting" });
+      return;
+    }
+    if (audioFile?.originalName !== detail.path) {
+      diag("seek ignored", { reason: "different file" });
+      return;
+    }
+    if (audioFile?.mode !== "stream") {
+      diag("seek ignored", { reason: "not stream mode" });
+      return;
+    }
 
     await reloadAudioAt(detail.path, {
       startTime: detail.time,
