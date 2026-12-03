@@ -2984,17 +2984,12 @@ describe("App", () => {
     expect(callsStartingWith("/api/audio?")).toHaveLength(0);
   });
 
-  it("seeks right after playback starts without waiting for the old source", async () => {
+  it("seeks in place while the stream has data and restarts only when it has none", async () => {
     useFakeAudio();
     settings.update((current) => ({ ...current, rangeStreaming: true }));
     let tokenCalls = 0;
     apiOverrides["/api/audio-token"] = () => {
       tokenCalls += 1;
-      console.log(
-        "TOKEN",
-        tokenCalls,
-        new Error().stack?.split("\n").slice(2, 6).join(" | "),
-      );
       return makeResponse({ token: `token-${tokenCalls}` });
     };
     isAuthenticated.set(true);
@@ -3007,12 +3002,8 @@ describe("App", () => {
       expect(audio.src).toBe("/api/audio/stream?token=token-1"),
     );
 
-    // The track starts playing, but its first request is still open. Play on
-    // a source that has data starts it; it does not ask for another one.
     audio.duration = 100;
     audio.emit("loadedmetadata");
-    audio.networkState = 2; /* NETWORK_LOADING */
-    audio.readyState = 3; /* HAVE_FUTURE_DATA */
     await fireEvent.click(screen.getByTitle("Play"));
     audio.emit("playing");
 
@@ -3021,15 +3012,22 @@ describe("App", () => {
     );
     progress.getBoundingClientRect = () =>
       /** @type {DOMRect} */ ({ left: 0, width: 200, top: 0, height: 3 });
-    await fireEvent.click(progress, { clientX: 150 });
-    // The element is still loading after the restart cleared its source; a
-    // browser keeps reporting NETWORK_LOADING there.
-    audio.networkState = 2;
 
-    // The seek restarts the stream. The app must not sit on a one-second
-    // fallback waiting for an event this state never produces: a second
-    // request has to appear right away.
-    await waitFor(() => expect(tokenCalls).toBe(2), { timeout: 300 });
+    // The request is still open, but data has buffered. Moving within it costs
+    // no request: restarting here drops the open request, which is what leaves
+    // the element refusing every later source on a slow link.
+    audio.networkState = 2; /* NETWORK_LOADING */
+    audio.readyState = 3; /* HAVE_FUTURE_DATA */
+    await fireEvent.click(progress, { clientX: 150 });
+    expect(audio.currentTime).toBe(75);
+    expect(tokenCalls).toBe(1);
+    expect(audio.src).toBe("/api/audio/stream?token=token-1");
+
+    // Without the data that jump would only queue a fetch, so the source is
+    // restarted instead.
+    audio.readyState = 0; /* HAVE_NOTHING */
+    await fireEvent.click(progress, { clientX: 50 });
+    await waitFor(() => expect(tokenCalls).toBe(2));
     await waitFor(() =>
       expect(audio.src).toBe("/api/audio/stream?token=token-2"),
     );

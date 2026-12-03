@@ -206,6 +206,7 @@ describe("Player", () => {
     });
     const audio = currentAudio();
     audio.duration = 200;
+    audio.readyState = 4; /* HAVE_ENOUGH_DATA */
     audio.emit("loadedmetadata");
     const progress = /** @type {HTMLElement} */ (
       container.querySelector(".progress-bar")
@@ -224,6 +225,7 @@ describe("Player", () => {
     render(Player, { props: { audioFile, ontimeupdate } });
     const audio = currentAudio();
     audio.duration = 100;
+    audio.readyState = 4; /* HAVE_ENOUGH_DATA */
     audio.emit("loadedmetadata");
 
     emitToWindow(new CustomEvent("lyrics-seek", { detail: { time: 42 } }));
@@ -437,6 +439,7 @@ describe("Player", () => {
       },
     });
     audio.duration = 100;
+    audio.readyState = 4; /* HAVE_ENOUGH_DATA */
     audio.emit("loadedmetadata");
     await tick();
 
@@ -667,6 +670,34 @@ describe("Player", () => {
   // token. It is recorded outside the DOM: jsdom shares one `window` across
   // this file's tests, so a listener left behind would fire for every later
   // test (and a component's own handler must never answer it).
+  it("moves a seek within the buffered source instead of restarting it", async () => {
+    const { component } = render(Player, {
+      props: {
+        audioFile: {
+          ...audioFile,
+          url: "/api/audio/stream?token=old",
+          originalName: "Albums/song.mp3",
+          mode: "stream",
+        },
+      },
+    });
+    component.onStreamSeekRequest((request) => seekRequestCalls.push(request));
+    const audio = currentAudio();
+    audio.duration = 200;
+    audio.readyState = 4; /* HAVE_ENOUGH_DATA */
+    audio.emit("loadedmetadata");
+
+    // The request is still open behind the buffered data. Moving inside it
+    // costs no request; restarting would drop that request and, on a slow
+    // link, leave the element rejecting every source afterwards.
+    audio.networkState = 2; /* NETWORK_LOADING */
+    expect(component.seekToTime(150)).toBe(true);
+
+    expect(seekRequests()).toEqual([]);
+    expect(audio.currentTime).toBe(150);
+    expect(audio.src).toBe("/api/audio/stream?token=old");
+  });
+
   it("restarts the stream at the target when a seek arrives while it loads", () => {
     const ontimeupdate = vi.fn();
     const { component } = render(Player, {
@@ -722,6 +753,7 @@ describe("Player", () => {
     component.onStreamSeekRequest((request) => seekRequestCalls.push(request));
     const audio = currentAudio();
     audio.duration = 100;
+    audio.readyState = 4; /* HAVE_ENOUGH_DATA */
     audio.emit("loadedmetadata");
     audio.networkState = 1; /* NETWORK_IDLE */
 
@@ -1155,6 +1187,7 @@ describe("Player", () => {
     });
     const audio = currentAudio();
     audio.duration = 100;
+    audio.readyState = 4; /* HAVE_ENOUGH_DATA */
     audio.emit("loadedmetadata");
 
     component.seekToTime(999);
@@ -1176,6 +1209,7 @@ describe("Player", () => {
     expect(audio.currentTime).toBe(0);
 
     audio.duration = 100;
+    audio.readyState = 4; /* HAVE_ENOUGH_DATA */
     audio.emit("loadedmetadata");
     await tick();
 
