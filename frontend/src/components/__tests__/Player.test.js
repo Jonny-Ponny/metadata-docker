@@ -836,6 +836,7 @@ describe("Player", () => {
         },
       },
     });
+    component.onStreamSeekRequest((request) => seekRequestCalls.push(request));
     const audio = currentAudio();
     audio.duration = 100;
     audio.emit("loadedmetadata");
@@ -846,12 +847,20 @@ describe("Player", () => {
     expect(audio.src).toBe("");
 
     // The app has not answered yet; pressing play must not refetch the stale
-    // token URL, which the element rejects as an unsuitable resource.
+    // token URL, which the element rejects as an unsuitable resource. It asks
+    // the app for the position on screen instead, so a stuck restart can be
+    // left without reloading the page.
     audio.play.mockClear();
     component.togglePlay();
     await tick();
     expect(audio.play).not.toHaveBeenCalled();
     expect(audio.src).toBe("");
+    // A repeat of the restart at the position on screen, not a request to play.
+    expect(seekRequests().at(-1)).toEqual({
+      path: "Albums/song.mp3",
+      time: 30,
+      playing: false,
+    });
   });
 
   it("asks the app again when a seek arrives while a restart is pending", async () => {
