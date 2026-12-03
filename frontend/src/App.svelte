@@ -1710,8 +1710,16 @@
   // event: an event would re-enter the player while `seekToTime` is still
   // running, and the second restart would abort the first one's source.
   $effect(() => {
+    diag("subscribe effect run", { hasPlayer: Boolean(playerComponent) });
     if (!playerComponent) return;
-    return playerComponent.onStreamSeekRequest(handleStreamSeekRequest);
+    const unsubscribe = playerComponent.onStreamSeekRequest(
+      handleStreamSeekRequest,
+    );
+    diag("subscribe effect done");
+    return () => {
+      diag("subscribe effect teardown");
+      unsubscribe();
+    };
   });
 
   // Function to handle folder selection
