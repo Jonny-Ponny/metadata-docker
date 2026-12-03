@@ -943,6 +943,66 @@ describe("Player", () => {
     expect(dispatched("stream-playback-error")).toHaveLength(1);
   });
 
+  it("keeps the track position while the restart waits for its source", async () => {
+    const { component, container } = await render(Player, {
+      props: {
+        audioFile: {
+          ...audioFile,
+          url: "/api/audio/stream?token=old",
+          originalName: "Albums/song.mp3",
+          mode: "stream",
+        },
+      },
+    });
+    const audio = currentAudio();
+    audio.duration = 100;
+    audio.emit("loadedmetadata");
+    audio.networkState = 2;
+
+    component.seekToTime(40);
+    await tick();
+
+    // The token round-trip can take seconds on a throttled link. The bar must
+    // stay at the seek position and say it is loading instead of collapsing
+    // as if the player had failed.
+    const bar = /** @type {HTMLElement} */ (
+      container.querySelector(".progress")
+    );
+    expect(bar.style.width).toBe("40%");
+    expect(bar.classList.contains("reloading")).toBe(true);
+    expect(container.textContent).toContain("loading…");
+  });
+
+  it("logs the released source's error without recovering from it", async () => {
+    const { component, container } = await render(Player, {
+      props: {
+        audioFile: {
+          ...audioFile,
+          url: "/api/audio/stream?token=old",
+          originalName: "Albums/song.mp3",
+          mode: "stream",
+        },
+      },
+    });
+    const audio = currentAudio();
+    audio.duration = 100;
+    audio.emit("loadedmetadata");
+    audio.networkState = 2;
+    component.seekToTime(40);
+    await tick();
+
+    // Firefox reports the dropped request after `emptied`. It is expected and
+    // must not start a recovery that fetches the old position.
+    audio.error = { code: 4 };
+    audio.emit("error");
+    expect(dispatched("stream-playback-error")).toEqual([]);
+    expect(
+      /** @type {HTMLElement} */ (
+        container.querySelector(".progress")
+      ).classList.contains("reloading"),
+    ).toBe(true);
+  });
+
   it("moves the progress bar during a restart the app has not answered", async () => {
     const { component } = render(Player, {
       props: {
