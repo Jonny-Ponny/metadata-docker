@@ -1433,13 +1433,6 @@
   // Clearing the element's source leaves it loading until it fires `emptied`.
   // A new `src` assigned before that is dropped, so wait for the event.
   const STREAM_SOURCE_RELEASE_TIMEOUT_MS = 1000;
-  // A seek restart the player asked for while its request was still open can
-  // go unanswered on a stalled connection. The player stays on its loading
-  // state until the app answers, so it asks once more instead of leaving the
-  // user with a player that no longer responds on that track.
-  const STREAM_RESTART_RETRY_MS = 2000;
-  let streamRestartRetries = 0;
-
   let metadataWriteDepth = 0;
   /** @type {ReturnType<typeof setTimeout> | null} */
   let streamResumeTimer = null;
@@ -1631,8 +1624,12 @@
    * @returns {Promise<void>}
    */
   async function reloadAudioAt(path, options) {
+    const before = audioLoadRequest;
     await waitForPlayerEmpty();
     if (path !== selectedFile) return;
+    // Another load took the selection while this one waited. Starting a second
+    // one would abort it, so the newest request is the one that continues.
+    if (audioLoadRequest !== before) return;
     return loadAudioFileNow(path, options);
   }
 
@@ -1653,29 +1650,14 @@
       return;
     }
 
+    // Selecting the same file again is what recovers a stalled stream, and the
+    // user has no way to do it: the file browser only reacts to another file.
+    // So a request the player makes while it waits for a source is answered
+    // for as long as the user keeps asking, not once.
     await reloadAudioAt(detail.path, {
       startTime: detail.time,
       autoplay: detail.playing,
     });
-    // The player has its source: the next seek deserves a fresh retry.
-    if (!playerComponent?.isRestartPending?.()) {
-      streamRestartRetries = 0;
-      return;
-    }
-
-    // It never arrived and the player is still on its loading state. Ask again
-    // for the position on screen, which is where the user wanted to be.
-    if (streamRestartRetries >= 1) return;
-    streamRestartRetries += 1;
-    setTimeout(() => {
-      if (!$isAuthenticated || !$settings.rangeStreaming) return;
-      if (audioFile?.originalName !== detail.path) return;
-      if (!playerComponent?.isRestartPending?.()) return;
-      reloadAudioAt(detail.path, {
-        startTime: detail.time,
-        autoplay: detail.playing,
-      });
-    }, STREAM_RESTART_RETRY_MS);
   }
 
   // Subscribe to the player's seek announcements. A callback instead of a DOM

@@ -326,7 +326,7 @@
     // A stream without a playable source cannot start: the app owns the token,
     // so Play asks it for a restart at the position on screen instead of
     // reviving an aborted URL the element rejects ("not suitable").
-    if (!hasStreamSource()) {
+    if (!canStartStream()) {
       openRestartWindow();
       reloading = true;
       // Resume where the track stands, not at 0: `lastKnownTime` is updated by
@@ -475,6 +475,22 @@
     if (!audio) return false;
     if (!audio.getAttribute?.("src")) return false;
     return !audio.error;
+  }
+
+  /**
+   * Whether a stream source can start playing. A source the element accepted
+   * but never began to load is as dead as a rejected one: `play()` on it fails
+   * with "The media resource ... was not suitable", which is what the user hit
+   * on a stalled connection. Only asking the app for a new one helps.
+   * @returns {boolean}
+   */
+  function canStartStream() {
+    if (!hasStreamSource()) return false;
+    if (audioFile?.mode !== "stream") return true;
+    // Only a source the app supplied for a restart can be in this state: one
+    // assigned before the wait began still loads normally on a slow link.
+    if (!isRestartWindowOpen()) return true;
+    return restartSourceStarted;
   }
 
   /**
