@@ -10,7 +10,6 @@ import jwt
 import requests
 from flask import Blueprint, Response, jsonify, request, send_file
 from werkzeug.exceptions import HTTPException, RequestedRangeNotSatisfiable
-from werkzeug.http import is_resource_modified
 
 from auth import TOKEN_SCOPE_AUDIO, token_required
 from config import APP_VERSION, AUTH_USERNAME, JWT_SECRET_KEY, MUSIC_ROOT
@@ -210,12 +209,15 @@ def _serve_audio_file(full_path):
     if not is_supported_audio(full_path):
         return jsonify({'error': 'Not an audio file'}), 400
 
-    # `send_file(conditional=True)` answers 206 to every request with a Range
-    # header, even when the client's If-Range validator no longer matches.
-    # Browsers then decode the middle of a file as if it were the start and
-    # playback stalls. Follow RFC 9110 instead: handle the range first, then
-    # fall back to the full 200 whenever If-Range (or If-None-Match) says the
-    # client's copy is stale.
+    # Handle ranges here instead of `send_file(conditional=True)` so an
+    # unsatisfiable range becomes a JSON 416 and `Accept-Ranges` is always set.
+    # `make_conditional()` already follows RFC 9110 for `If-Range`: a stale
+    # validator makes the range unprocessable and the response stays a full
+    # 200. Do not second-guess a 206 here. Chromium sends the file's ETag in
+    # `If-None-Match` (the ETag is per file, not per token URL), and treating a
+    # matching validator as "stale" rewrote a valid 206 into a broken full
+    # response: it read the private range wrapper's file handle, which does not
+    # exist in werkzeug 3.1, so the route answered 500 (B-54).
     response = send_file(full_path, mimetype=mime_for(full_path), conditional=False)
     # werkzeug 3.1 only fills in `accept_ranges` from this argument on its 3.2+
     # path, so pass it explicitly too.
@@ -229,20 +231,6 @@ def _serve_audio_file(full_path):
     except RequestedRangeNotSatisfiable as error:
         log_debug(f'Unsatisfiable range for {full_path}: {error.description}')
         return jsonify({'error': 'Requested range not satisfiable'}), 416
-
-    if response.status_code == 206 and not is_resource_modified(
-        request.environ,
-        response.headers.get('ETag'),
-        last_modified=response.headers.get('Last-Modified'),
-    ):
-        # A 206 means the range was applied, which `make_conditional` only does
-        # when the validators matched, so this only fires when the client sent
-        # neither If-Range nor If-None-Match. Rewind the file so the response
-        # is the whole file from byte 0 rather than the requested slice.
-        response.response = response.response._file
-        response.status_code = 200
-        response.headers.pop('Content-Range', None)
-        response.content_length = os.path.getsize(full_path)
     return response
 
 
