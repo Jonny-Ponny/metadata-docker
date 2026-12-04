@@ -698,6 +698,77 @@ describe("Player", () => {
     expect(audio.src).toBe("/api/audio/stream?token=old");
   });
 
+  it("moves a seek within a source that has only its metadata", () => {
+    const { component } = render(Player, {
+      props: {
+        audioFile: {
+          ...audioFile,
+          url: "/api/audio/stream?token=old",
+          originalName: "Albums/song.mp3",
+          mode: "stream",
+        },
+      },
+    });
+    component.onStreamSeekRequest((request) => seekRequestCalls.push(request));
+    const audio = currentAudio();
+    audio.duration = 100;
+    audio.emit("loadedmetadata");
+
+    // The first chunk is still arriving and playback has not started. The
+    // element can already seek inside the source it holds: it re-requests the
+    // target from the same URL. Restarting here would clear that open request,
+    // which is what leaves the element refusing every later source on a slow
+    // link.
+    audio.networkState = 2; /* NETWORK_LOADING */
+    audio.readyState = 1; /* HAVE_METADATA */
+    expect(component.seekToTime(40)).toBe(true);
+
+    expect(seekRequests()).toEqual([]);
+    expect(audio.currentTime).toBe(40);
+    expect(audio.src).toBe("/api/audio/stream?token=old");
+  });
+
+  it("keeps a seek in place while the replacement of a restart loads", async () => {
+    const streamFile = {
+      ...audioFile,
+      url: "/api/audio/stream?token=old",
+      originalName: "Albums/song.mp3",
+      mode: "stream",
+    };
+    const { component, rerender } = render(Player, {
+      props: { audioFile: streamFile },
+    });
+    component.onStreamSeekRequest((request) => seekRequestCalls.push(request));
+    const audio = currentAudio();
+    audio.duration = 100;
+    audio.emit("loadedmetadata");
+    audio.networkState = 2;
+
+    // No metadata yet: this seek has to restart, as it did before.
+    component.seekToTime(30);
+    await tick();
+    expect(seekRequests()).toHaveLength(1);
+    expect(audio.src).toBe("");
+
+    // The app answered with a fresh source and its metadata has arrived, but
+    // playback has not started. A second seek must not clear that request too:
+    // the replacement can be moved in place, and detaching it again is what
+    // wedged the player.
+    await rerender({
+      audioFile: { ...streamFile, url: "/api/audio/stream?token=new" },
+    });
+    await tick();
+    audio.duration = 100;
+    audio.readyState = 1; /* HAVE_METADATA */
+    audio.networkState = 2;
+    audio.emit("loadedmetadata");
+    component.seekToTime(60);
+
+    expect(seekRequests()).toHaveLength(1);
+    expect(audio.currentTime).toBe(60);
+    expect(audio.src).toBe("/api/audio/stream?token=new");
+  });
+
   it("restarts the stream at the target when a seek arrives while it loads", () => {
     const ontimeupdate = vi.fn();
     const { component } = render(Player, {

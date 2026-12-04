@@ -2984,6 +2984,44 @@ describe("App", () => {
     expect(callsStartingWith("/api/audio?")).toHaveLength(0);
   });
 
+  it("seeks in place while a freshly selected stream is still loading", async () => {
+    useFakeAudio();
+    settings.update((current) => ({ ...current, rangeStreaming: true }));
+    let tokenCalls = 0;
+    apiOverrides["/api/audio-token"] = () => {
+      tokenCalls += 1;
+      return makeResponse({ token: `token-${tokenCalls}` });
+    };
+    isAuthenticated.set(true);
+    const view = await renderAuthenticated();
+
+    await fireEvent.click(node(view, "Albums"));
+    await fireEvent.click(node(view, "Albums/song.mp3"));
+    const audio = currentStreamAudio();
+    await waitFor(() =>
+      expect(audio.src).toBe("/api/audio/stream?token=token-1"),
+    );
+
+    // The metadata has arrived, so the bar can be used, but the first chunk is
+    // still on its way and playback has not started. Seeking here must move
+    // within the source: clearing the open request is what wedges the element.
+    audio.duration = 100;
+    audio.emit("loadedmetadata");
+    audio.networkState = 2; /* NETWORK_LOADING */
+    audio.readyState = 1; /* HAVE_METADATA */
+
+    const progress = /** @type {HTMLElement} */ (
+      view.container.querySelector(".progress-bar")
+    );
+    progress.getBoundingClientRect = () =>
+      /** @type {DOMRect} */ ({ left: 0, width: 200, top: 0, height: 3 });
+    await fireEvent.click(progress, { clientX: 150 });
+
+    expect(audio.currentTime).toBe(75);
+    expect(tokenCalls).toBe(1);
+    expect(audio.src).toBe("/api/audio/stream?token=token-1");
+  });
+
   it("seeks in place while the stream has data and restarts only when it has none", async () => {
     useFakeAudio();
     settings.update((current) => ({ ...current, rangeStreaming: true }));
