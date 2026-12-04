@@ -387,8 +387,9 @@
 
     // A restart is the last resort, not the first: it drops the request the
     // browser is holding open, and on a slow link that is what leaves the
-    // element refusing every source after it. While the stream has data to
-    // move within, a plain jump is enough and costs no request.
+    // element refusing every source after it. Once the source has its
+    // metadata, a plain jump is enough: the element re-requests the target
+    // itself, and the open request is never detached.
     if (!canSeekWithinSource()) {
       restartStreamAt(time, playing);
       return;
@@ -438,12 +439,6 @@
   }
 
   /**
-   * The element cannot honour a `currentTime` jump while its current request
-   * is still loading; it simply keeps waiting on that request. Returns true in
-   * that state, where seeking has to start a new load instead.
-   * @returns {boolean}
-   */
-  /**
    * Whether an error on a just-replaced stream is the abort of a seek restart.
    * The browser reports the aborted request after the app has assigned the new
    * source, and keeps reporting it until that one has data. Recovering it
@@ -458,29 +453,37 @@
     return code === 3 /* MEDIA_ERR_DECODE */ && player.readyState < 1;
   }
 
+  /**
+   * Whether the element still has a request open for the current source.
+   * Seeking does not depend on this: a source with metadata can move even
+   * while its request is loading (see `canSeekWithinSource`).
+   * @returns {boolean}
+   */
   function isLoadingRange() {
     if (!audio || audioFile?.mode !== "stream") return false;
     return audio.networkState === 2; /* NETWORK_LOADING */
   }
   /**
    * Whether the element can move its position in place, without the app
-   * dropping and re-requesting the stream. It needs a source it has not
-   * failed and enough data buffered around the new position: with less, a
-   * `currentTime` jump only queues a fetch and the player looks frozen.
+   * dropping and re-requesting the stream. A source that has its metadata
+   * (`readyState >= 1`) can seek: the element aborts its own request and
+   * fetches the target from the same URL. Restarting instead clears the source
+   * while that request is open, which is what leaves the element refusing
+   * every later source on a slow link (B-53); seeking again while a restart's
+   * replacement was still loading hit the same wedge.
    * @returns {boolean}
    */
   function canSeekWithinSource() {
     if (!audio || !audio.getAttribute?.("src")) return false;
     if (audio.error) return false;
-    return audio.readyState >= 3; /* HAVE_FUTURE_DATA */
+    return audio.readyState >= 1; /* HAVE_METADATA */
   }
   /**
    * Whether the element holds a stream source it has not rejected. That is
-   * narrower than "ready to move": a source can still be loading (which only
-   * rules out a `currentTime` jump, see `isLoadingRange`) and is a perfectly
-   * good thing to play. A missing source, or one the browser failed (its
-   * `error` stays set until a new source is assigned), needs the app's fresh
-   * token URL instead.
+   * narrower than "ready to move": a source can still be loading (which does
+   * not rule out a `currentTime` jump) and is a perfectly good thing to play.
+   * A missing source, or one the browser failed (its `error` stays set until a
+   * new source is assigned), needs the app's fresh token URL instead.
    * @returns {boolean}
    */
   function hasStreamSource() {
@@ -654,8 +657,8 @@
 
     // A restart is the last resort, not the first: it drops the request the
     // browser is holding open, and on a slow link that is what leaves the
-    // element refusing every source after it. A source that is merely still
-    // loading is fine, and data that has buffered can be moved within.
+    // element refusing every source after it. A source that is still loading
+    // is fine once it has its metadata: the element can move within it.
     if (!canSeekWithinSource()) {
       // A lyric/jump seek asks to play; keep the track paused otherwise.
       restartStreamAt(timeInSeconds, playing || shouldAutoPlay);
