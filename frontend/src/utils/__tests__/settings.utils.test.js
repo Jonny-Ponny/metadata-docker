@@ -28,6 +28,7 @@ describe("settings utils", () => {
     expect(get(settings)).toMatchObject({
       allowDeleteKey: true,
       enablePlayer: true,
+      rangeStreaming: false,
       folderScheme: "[[YYYY]] - [ALBUMARTIST] - [ALBUM]",
       fileScheme: "[ALBUMARTIST] - [ALBUM] - [TRACK] - [TITLE]",
       uploadDuplicates: "skip-identical",
@@ -84,6 +85,7 @@ describe("settings utils", () => {
     const { settings } = await import("../settings.utils.js");
 
     expect(get(settings).enablePlayer).toBe(false);
+    expect(get(settings).rangeStreaming).toBe(false);
     expect(get(settings).overviewFields).toEqual([
       "date",
       "trackNumber",

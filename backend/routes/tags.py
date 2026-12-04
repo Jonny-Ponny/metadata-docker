@@ -1,21 +1,25 @@
 """Tag endpoints: read and edit metadata, covers, and serve audio/images."""
 
 import base64
+import datetime
 import os
 import re
+import uuid
 
+import jwt
 import requests
 from flask import Blueprint, Response, jsonify, request, send_file
+from werkzeug.exceptions import HTTPException, RequestedRangeNotSatisfiable
 
-from auth import token_required
-from config import APP_VERSION, MUSIC_ROOT
+from auth import TOKEN_SCOPE_AUDIO, token_required
+from config import APP_VERSION, AUTH_USERNAME, JWT_SECRET_KEY, MUSIC_ROOT
 from errors import (
     _json_object,
     _permission_error,
     _server_error,
 )
 from formats import image_mime_for, is_supported_audio, mime_for
-from logger_config import log_info
+from logger_config import log_debug, log_info
 from metadata_extractor import extract_metadata, read_only_metadata
 from metadata_writer import (
     delete_field_from_folder,
@@ -30,6 +34,11 @@ from paths import safe_path
 from safe_fetch import ImageTooLargeError, UnsafeURLError, fetch_image
 
 bp = Blueprint('tags', __name__)
+
+# Playback links must outlive a track (and later seeks), so they are much
+# longer-lived than the 120 s download tokens. They are still bound to one path
+# and to the audio scope, so a leaked URL cannot be used elsewhere.
+AUDIO_TOKEN_EXPIRE_SECONDS = 6 * 60 * 60
 
 
 def _path(value):
@@ -192,6 +201,39 @@ def update_single_file():
 def update_folder_files():
     return _update_folder_field(recursive=True)
 
+
+def _serve_audio_file(full_path):
+    """Validate an audio path and return a range-capable response for it."""
+    if not os.path.isfile(full_path):
+        return jsonify({'error': 'File not found'}), 404
+    if not is_supported_audio(full_path):
+        return jsonify({'error': 'Not an audio file'}), 400
+
+    # Handle ranges here instead of `send_file(conditional=True)` so an
+    # unsatisfiable range becomes a JSON 416 and `Accept-Ranges` is always set.
+    # `make_conditional()` already follows RFC 9110 for `If-Range`: a stale
+    # validator makes the range unprocessable and the response stays a full
+    # 200. Do not second-guess a 206 here. Chromium sends the file's ETag in
+    # `If-None-Match` (the ETag is per file, not per token URL), and treating a
+    # matching validator as "stale" rewrote a valid 206 into a broken full
+    # response: it read the private range wrapper's file handle, which does not
+    # exist in werkzeug 3.1, so the route answered 500 (B-54).
+    response = send_file(full_path, mimetype=mime_for(full_path), conditional=False)
+    # werkzeug 3.1 only fills in `accept_ranges` from this argument on its 3.2+
+    # path, so pass it explicitly too.
+    response.accept_ranges = 'bytes'
+    try:
+        response.make_conditional(
+            request.environ,
+            accept_ranges='bytes',
+            complete_length=os.path.getsize(full_path),
+        )
+    except RequestedRangeNotSatisfiable as error:
+        log_debug(f'Unsatisfiable range for {full_path}: {error.description}')
+        return jsonify({'error': 'Requested range not satisfiable'}), 416
+    return response
+
+
 # GET /api/audio?path=<file_path>
 # Fetch audiofile
 @bp.route('/api/audio', methods=['GET'])
@@ -202,15 +244,91 @@ def serve_audio():
         return jsonify({'error': 'Missing path parameter'}), 400
     try:
         full_path = _path(file_path)
+        log_info(f'Serving audio: {full_path}')
+        return _serve_audio_file(full_path)
+
+    except PermissionError as e:
+        return _permission_error(e)
+    except HTTPException as e:
+        return jsonify({'error': e.description}), e.code
+    except Exception as e:
+        return _server_error(e)
+
+
+# POST /api/audio-token
+# Mint a short-lived, path-scoped token for range streaming. The browser's
+# <audio> element cannot send the Authorization header, so the player needs a
+# URL it can request directly. The path lives inside the token, not the query.
+@bp.route('/api/audio-token', methods=['POST'])
+@token_required
+def create_audio_token():
+    data, error = _json_object()
+    if error:
+        return error
+
+    file_path = data.get('path')
+    if not file_path:
+        return jsonify({'error': 'Missing path parameter'}), 400
+
+    try:
+        full_path = _path(file_path)
         if not os.path.isfile(full_path):
             return jsonify({'error': 'File not found'}), 404
         if not is_supported_audio(full_path):
             return jsonify({'error': 'Not an audio file'}), 400
-        log_info(f'Serving audio: {full_path}')
-        return send_file(full_path, mimetype=mime_for(full_path), conditional=True)
-    
     except PermissionError as e:
         return _permission_error(e)
+    except Exception as e:
+        return _server_error(e)
+
+    # The browser identifies a media resource by its URL. A token with only
+    # second-resolution claims encodes to the same URL when it is minted twice
+    # within the same second, and the player would then be handed the URL of the
+    # request it just aborted. `jti` keeps every minted URL distinct.
+    token = jwt.encode({
+        'username': AUTH_USERNAME,
+        'scope': TOKEN_SCOPE_AUDIO,
+        'path': file_path,
+        'jti': uuid.uuid4().hex,
+        'exp': datetime.datetime.now(datetime.timezone.utc)
+        + datetime.timedelta(seconds=AUDIO_TOKEN_EXPIRE_SECONDS),
+    }, JWT_SECRET_KEY, algorithm='HS256')
+
+    return jsonify({
+        'token': token,
+        'expires_in': AUDIO_TOKEN_EXPIRE_SECONDS,
+    })
+
+
+# GET /api/audio/stream?token=<audio_token>
+# Range-capable audio URL for the native <audio> element. The token authorizes
+# exactly one file, so the route never trusts a caller-supplied path.
+@bp.route('/api/audio/stream', methods=['GET'])
+def stream_audio():
+    token = request.args.get('token')
+    if not token:
+        return jsonify({'error': 'Token is missing'}), 401
+
+    try:
+        data = jwt.decode(token, JWT_SECRET_KEY, algorithms=['HS256'])
+    except jwt.ExpiredSignatureError:
+        return jsonify({'error': 'Audio link has expired'}), 401
+    except Exception:
+        return jsonify({'error': 'Token is invalid'}), 401
+
+    if data.get('scope') != TOKEN_SCOPE_AUDIO or not data.get('path'):
+        return jsonify({'error': 'Token is invalid'}), 401
+    if data.get('username') != AUTH_USERNAME:
+        return jsonify({'error': 'Token is invalid'}), 401
+
+    try:
+        full_path = _path(data['path'])
+        log_debug(f'Streaming audio: {full_path}')
+        return _serve_audio_file(full_path)
+    except PermissionError as e:
+        return _permission_error(e)
+    except HTTPException as e:
+        return jsonify({'error': e.description}), e.code
     except Exception as e:
         return _server_error(e)
 

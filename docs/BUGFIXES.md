@@ -602,6 +602,53 @@ continue` (and keep the directory-level `PermissionError` handling).
       **Test:** `frontend/src/components/__tests__/Player.test.js` - `performs a
       seek requested before the metadata loads`.
 
+- [x] **B-53 (P1) Seeking a range stream restarted the source while its request
+      was still open, and the element then refused every later source.**
+      Every seek on a loading stream cleared `src` and asked the app for a
+      fresh token, so the first chunk was still being delivered when the
+      element was detached from it. On a throttled link (4G) that left the
+      element reporting `MEDIA_ERR_SRC_NOT_SUPPORTED` for the cleared source and
+      then for each new token URL, while `currentSrc` still pointed at the old
+      request. The guards added for the abort window (`reloading`,
+      `restartInFlight`, `isAbortOfRestart`) treated each failure as the seek's
+      own abort, so no recovery ran, the bar collapsed, and only selecting
+      another file recovered playback.
+      **Fix:** `seek()` and `seekToTime()` move within the source as soon as it
+      has metadata (`readyState >= 1`), even while its request is open, and only
+      fall back to a restart when there is no playable source or no metadata to
+      seek within. That also covers a seek made while the first chunk is still
+      arriving and a seek made while a restart's replacement is loading:
+      restarting either detached an open request again and wedged the element
+      the same way. A seek before the metadata still queues its target.
+      `canStartStream()` treats a source the app supplied but which never
+      started loading as unplayable, so Play asks for a fresh one instead of
+      calling `play()` on it.
+      **Tests:** `frontend/src/components/__tests__/Player.test.js` - `moves a
+      seek within the buffered source instead of restarting it`, `moves a seek
+      within a source that has only its metadata`, `keeps a seek in place while
+      the replacement of a restart loads`; `frontend/src/__tests__/App.test.js` -
+      `seeks in place while the stream has data and restarts only when it has
+      none`, `seeks in place while a freshly selected stream is still loading`.
+
+- [x] **B-54 (P1) Chromium stream requests answered 500 when the file's
+      validator matched.**
+      `_serve_audio_file()` handled the range with `make_conditional()`, then
+      treated a `206` as stale whenever `is_resource_modified()` reported the
+      resource unchanged. Chromium caches the ETag per file rather than per
+      token URL, so its next range request for that file carried the ETag in
+      `If-None-Match` and the condition was true on nearly every seek. The
+      fallback rewound the response through `response.response._file`, but
+      werkzeug 3.1 wraps the body in `_RangeWrapper`, which has no `_file`: the
+      route raised `AttributeError` and answered 500. Chromium then reported
+      `PIPELINE_ERROR_READ` and the player stalled.
+      **Fix:** drop the fallback. `make_conditional()` already follows RFC 9110
+      for `If-Range` (a stale validator leaves the response a full 200), and a
+      matching `If-None-Match` is not a stale range: the 206 is what the media
+      element needs.
+      **Tests:** `tests/test_audio_stream.py` -
+      `test_stream_serves_a_range_when_if_none_match_matches`,
+      `test_stream_serves_a_range_when_if_modified_since_matches`.
+
 ## Regression tests
 
 Each bug above is pinned by at least one test, so a fix cannot be reverted
@@ -661,3 +708,9 @@ silently.
 | B-50 | `frontend/src/utils/__tests__/lyrics.utils.test.js` - `moves past a placeholder to the next timed line`   |
 | B-51 | `test_version.py::test_a_prerelease_build_sees_the_final_release`                                                    |
 | B-52 | `test_downloads.py::test_download_token_expiry_is_absolute_utc`, `test_auth.py::test_login_token_expiry_is_absolute_utc` |
+| B-53 | `frontend/src/components/__tests__/Player.test.js` - `moves a seek within the buffered source instead of restarting it` |
+|      | `frontend/src/components/__tests__/Player.test.js` - `moves a seek within a source that has only its metadata` |
+|      | `frontend/src/components/__tests__/Player.test.js` - `keeps a seek in place while the replacement of a restart loads` |
+|      | `frontend/src/__tests__/App.test.js` - `seeks in place while the stream has data and restarts only when it has none` |
+|      | `frontend/src/__tests__/App.test.js` - `seeks in place while a freshly selected stream is still loading` |
+| B-54 | `test_audio_stream.py::test_stream_serves_a_range_when_if_none_match_matches`, `test_audio_stream.py::test_stream_serves_a_range_when_if_modified_since_matches` |

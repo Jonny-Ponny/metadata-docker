@@ -99,7 +99,11 @@
    * @property {string} url
    * @property {string} name
    * @property {string} originalName
-   * @property {string} type
+   * @property {string} [type]
+   * @property {"blob" | "stream"} [mode]
+   * @property {number} [startTime]
+   * @property {boolean} [autoplay]
+   * @property {number} [recoveryAttempt]
    */
 
   /**
@@ -108,7 +112,12 @@
    * @property {(time: number) => boolean} seekToTime
    * @property {() => void} stop
    * @property {() => number} getCurrentTime
+   * @property {() => { time: number, playing: boolean }} capturePlaybackState
    * @property {() => Promise<void>} togglePlay
+   * @property {() => boolean} isLoadingRange
+   * @property {() => boolean} isRestartPending
+   * @property {() => HTMLAudioElement | null} getMediaElement
+   * @property {(fn: (detail: { path: string, time: number, playing: boolean }) => void) => () => void} onStreamSeekRequest
    */
 
   /**
@@ -142,6 +151,10 @@
 
   // Player-related state variables
   let audioFile = $state(/** @type {AudioFile | null} */ (null));
+  // Whether a stream that never loaded is being retried. Firefox reports a
+  // stalled media request with `stalled` even though the server is fine, so a
+  // retry is only repeated once and never while one is already in flight.
+  let streamReloadPending = $state(false);
 
   // svelte-ignore non_reactive_update
   /** @type {PlayerApi | undefined} */
@@ -1274,49 +1287,389 @@
     selectedFolder = null;
   }
 
+  // A newer load supersedes an older one; without this a slow blob download
+  // could finish after a newer track was selected and overwrite it.
+  let audioLoadRequest = 0;
+  // The token request of the load in progress. On a throttled link it can sit
+  // behind the previous track's range requests for seconds; a new selection
+  // aborts it so the stale load cannot win later.
+  /** @type {AbortController | null} */
+  let audioTokenController = null;
+
   /**
    * @param {string} filePath
+   * @param {{ startTime?: number, autoplay?: boolean, recoveryAttempt?: number }} [options]
    */
-  async function loadAudioFile(filePath) {
+  async function loadAudioFileNow(filePath, options = {}) {
+    const requestId = ++audioLoadRequest;
+    audioTokenController?.abort();
+    audioTokenController = null;
+    // `mode` records the requested mode even if streaming falls back to a blob,
+    // so the selection effect does not retry the same file in a loop.
+    const mode = $settings.rangeStreaming ? "stream" : "blob";
+    const name = filePath.split(/[\\/]/).pop() || filePath;
+
     try {
       // Clean up previous blob URL if any
       if (audioFile?.url?.startsWith("blob:")) {
         URL.revokeObjectURL(audioFile.url);
       }
 
-      const url = `/api/audio?path=${encodeURIComponent(filePath)}`; // build
-      const response = await fetch(url);
+      /** @type {string | null} */
+      let url = null;
+      /** @type {string | undefined} */
+      let type;
 
-      if (!response.ok) {
-        throw new Error(
-          await readApiError(response, "Could not load the audio file"),
-        );
+      if (mode === "stream") {
+        const controller = new AbortController();
+        audioTokenController = controller;
+        try {
+          const tokenResponse = await fetch("/api/audio-token", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ path: filePath }),
+            signal: controller.signal,
+          });
+          if (!tokenResponse.ok) {
+            throw new Error(
+              await readApiError(
+                tokenResponse,
+                "Could not create an audio stream link",
+              ),
+            );
+          }
+          const payload = await tokenResponse.json();
+          if (!payload?.token) {
+            throw new Error("The server did not return an audio token");
+          }
+          url = `/api/audio/stream?token=${encodeURIComponent(payload.token)}`;
+        } catch (err) {
+          // A newer selection aborted this one; it takes over, so neither a
+          // warning nor a blob fallback belongs to the user here.
+          if (controller.signal.aborted) return;
+          console.error("loadAudioFile stream error:", err);
+          toast.warning(
+            `Streaming is unavailable; loading the whole file instead (${err instanceof Error ? err.message : String(err)})`,
+          );
+        } finally {
+          if (audioTokenController === controller) audioTokenController = null;
+        }
       }
 
-      const contentType = response.headers.get("content-type");
-      if (!contentType || !contentType.startsWith("audio/")) {
-        console.error("Unexpected audio content type:", contentType);
-        throw new Error(
-          `Expected an audio file but received ${contentType || "an unknown content type"}`,
+      if (!url) {
+        const response = await fetch(
+          `/api/audio?path=${encodeURIComponent(filePath)}`,
         );
+
+        if (!response.ok) {
+          throw new Error(
+            await readApiError(response, "Could not load the audio file"),
+          );
+        }
+
+        const contentType = response.headers.get("content-type");
+        if (!contentType || !contentType.startsWith("audio/")) {
+          console.error("Unexpected audio content type:", contentType);
+          throw new Error(
+            `Expected an audio file but received ${contentType || "an unknown content type"}`,
+          );
+        }
+
+        const blob = await response.blob();
+        url = URL.createObjectURL(blob);
+        type = blob.type;
       }
 
-      const blob = await response.blob();
-      const blobUrl = URL.createObjectURL(blob);
+      if (requestId !== audioLoadRequest) {
+        // A newer selection already won; do not leak the blob URL we just made.
+        if (url.startsWith("blob:")) URL.revokeObjectURL(url);
+        return;
+      }
 
       audioFile = {
-        url: blobUrl,
-        name: filePath.split(/[\\/]/).pop() || filePath,
+        url,
+        name,
         originalName: filePath,
-        type: blob.type,
+        type,
+        mode,
+        ...(Number.isFinite(options.startTime)
+          ? { startTime: options.startTime }
+          : {}),
+        ...(options.autoplay ? { autoplay: true } : {}),
+        ...(Number.isFinite(options.recoveryAttempt)
+          ? { recoveryAttempt: options.recoveryAttempt }
+          : {}),
       };
     } catch (err) {
+      if (requestId !== audioLoadRequest) return;
+      if (err instanceof Error && err.name === "AbortError") return;
       toast.error(
         `Failed to load audio file: ${err instanceof Error ? err.message : String(err)}`,
       );
       console.error("loadAudioFile error:", err);
     }
   }
+
+  // ========== STREAM-SAFE METADATA WRITES ==========
+  // Writing tags replaces the file on disk, which can invalidate the range
+  // request the player is using. In stream mode the player is paused before a
+  // write to the playing file and reloaded afterwards at the same position.
+  // The check lives in the fetch wrapper so every editor, fetcher and addon
+  // path is covered without each one having to announce a save.
+  const METADATA_WRITE_ENDPOINTS = new Set([
+    "/api/metadata/file",
+    "/api/metadata/folder",
+    "/api/metadata/folder/current",
+    "/api/metadata/field/delete",
+    "/api/metadata/picture/file",
+    "/api/metadata/picture/url",
+    "/api/metadata/picture/url/folder",
+    "/api/metadata/picture/url/folder/current",
+    "/api/metadata/picture/delete",
+  ]);
+  // A batch (applying a whole album) is many sequential requests. Wait for a
+  // short quiet period so the player stops once instead of once per field.
+  const STREAM_RESUME_DELAY_MS = 300;
+  // Clearing the element's source leaves it loading until it fires `emptied`.
+  // A new `src` assigned before that is dropped, so wait for the event.
+  const STREAM_SOURCE_RELEASE_TIMEOUT_MS = 1000;
+  let metadataWriteDepth = 0;
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let streamResumeTimer = null;
+  /** @type {{ path: string, time: number, playing: boolean } | null} */
+  let pendingStreamResume = null;
+
+  /**
+   * Return the file or folder path a metadata write targets, or null when the
+   * request is not a tag write.
+   * @param {string | URL | Request} url
+   * @param {RequestInit} [options]
+   * @returns {string | null}
+   */
+  function metadataWritePath(url, options) {
+    const method = (options?.method || "GET").toUpperCase();
+    if (method === "GET" || method === "HEAD") return null;
+
+    let href;
+    if (typeof url === "string") href = url;
+    else if (typeof Request !== "undefined" && url instanceof Request) {
+      href = url.url;
+    } else href = String(url);
+
+    const target = href.split("?")[0];
+    if (!METADATA_WRITE_ENDPOINTS.has(target)) return null;
+
+    const body = options?.body;
+    if (typeof body === "string") {
+      try {
+        const parsed = JSON.parse(body);
+        return typeof parsed?.path === "string" ? parsed.path : null;
+      } catch {
+        return null;
+      }
+    }
+    if (typeof FormData !== "undefined" && body instanceof FormData) {
+      const path = body.get("path");
+      return typeof path === "string" ? path : null;
+    }
+    return null;
+  }
+
+  /**
+   * True when a write target is the playing file itself or a folder that
+   * contains it.
+   * @param {string} target
+   * @param {string} file
+   * @returns {boolean}
+   */
+  function pathContainsFile(target, file) {
+    if (!target || !file) return false;
+    if (target === "/" || target === "") return true;
+    const folder = target.replace(/\/+$/, "");
+    return file === folder || file.startsWith(`${folder}/`);
+  }
+
+  /**
+   * @param {string} path
+   * @returns {boolean} Whether this request paused the player.
+   */
+  function pauseStreamingForMetadataWrite(path) {
+    if (!$settings.rangeStreaming || audioFile?.mode !== "stream") return false;
+    if (!pathContainsFile(path, audioFile.originalName)) return false;
+
+    // A new request extends the current pause window.
+    if (streamResumeTimer !== null) {
+      clearTimeout(streamResumeTimer);
+      streamResumeTimer = null;
+    }
+
+    if (metadataWriteDepth === 0 && !pendingStreamResume) {
+      const state = playerComponent?.capturePlaybackState?.();
+      pendingStreamResume = {
+        path: audioFile.originalName,
+        time: state?.time ?? 0,
+        playing: Boolean(state?.playing),
+      };
+      playerComponent?.stop?.();
+    }
+
+    metadataWriteDepth += 1;
+    return true;
+  }
+
+  function resumeStreamingAfterMetadataWrite() {
+    metadataWriteDepth = Math.max(0, metadataWriteDepth - 1);
+    if (metadataWriteDepth > 0) return;
+
+    if (streamResumeTimer !== null) clearTimeout(streamResumeTimer);
+    streamResumeTimer = setTimeout(() => {
+      streamResumeTimer = null;
+      const resume = pendingStreamResume;
+      pendingStreamResume = null;
+      if (!resume) return;
+      // The user may have logged out, disabled streaming or selected another
+      // track while the save was running; do not pull playback back.
+      if (!$isAuthenticated || !$settings.rangeStreaming) return;
+      if (audioFile?.mode !== "stream") return;
+      if (audioFile.originalName !== resume.path) return;
+
+      reloadAudioAt(resume.path, {
+        startTime: resume.time,
+        autoplay: resume.playing,
+      });
+    }, STREAM_RESUME_DELAY_MS);
+  }
+
+  /**
+   * A stream failed mid-playback (for example an expired token). Re-mint the
+   * token and resume once; `recoveryAttempt` on the audioFile caps retries so a
+   * genuinely broken file cannot loop.
+   * @param {Event} event
+   */
+  async function handleStreamPlaybackError(event) {
+    const detail =
+      /** @type {CustomEvent<{ path: string, time: number, playing: boolean, recoveryAttempt: number }>} */ (
+        event
+      ).detail;
+
+    if (!$isAuthenticated || !$settings.rangeStreaming || !detail?.path) return;
+    // Only a failure of the source that is loaded now is actionable. A stall
+    // event from the previous file can arrive after a new one has been
+    // selected, and reloading the old path at its old position would yank the
+    // player back to it.
+    if (audioFile?.originalName !== detail.path) return;
+    if (audioFile?.mode !== "stream") return;
+    if ((audioFile.recoveryAttempt ?? 0) >= 1) return;
+    if (streamReloadPending) return;
+
+    try {
+      streamReloadPending = true;
+      await loadAudioFile(detail.path, {
+        startTime: detail.time,
+        autoplay: detail.playing,
+        recoveryAttempt: detail.recoveryAttempt,
+      });
+    } finally {
+      streamReloadPending = false;
+    }
+  }
+
+  /**
+   * The player aborted its source for a seek. Wait until it can start another:
+   * clearing the source leaves the element loading until it fires `emptied`,
+   * and assigning a new `src` before that is ignored, which is exactly how a
+   * file switch made during a stuck seek used to show no new request.
+   * @returns {Promise<void>}
+   */
+  function waitForPlayerEmpty() {
+    return new Promise((resolve) => {
+      const player = playerComponent?.getMediaElement?.();
+      if (!player) return resolve();
+      // A source released for a seek restart is gone, and the element reports
+      // that state as loading, idle or nothing at all depending on where it is
+      // in releasing it. `emptied` may not come for it either, so waiting
+      // would only reach the fallback below and leave the player silent for a
+      // second. A source that is gone can take the new one right away.
+      if (!player.getAttribute?.("src")) return resolve();
+      if (player.networkState !== 2 /* NETWORK_LOADING */) return resolve();
+
+      /** @type {ReturnType<typeof setTimeout> | null} */
+      let timer = null;
+      const done = () => {
+        if (timer !== null) clearTimeout(timer);
+        player.removeEventListener("emptied", done);
+        resolve();
+      };
+      player.addEventListener("emptied", done);
+      // Not every engine fires `emptied` for a cleared source.
+      timer = setTimeout(done, STREAM_SOURCE_RELEASE_TIMEOUT_MS);
+    });
+  }
+
+  /**
+   * @param {string} path
+   * @param {{ startTime?: number, autoplay?: boolean, recoveryAttempt?: number }} [options]
+   * @returns {Promise<void>}
+   */
+  async function loadAudioFile(path, options = {}) {
+    await waitForPlayerEmpty();
+    return loadAudioFileNow(path, options);
+  }
+
+  /**
+   * Play the same track again at a position the player already applied to its
+   * (now cleared) source.
+   * @param {string} path
+   * @param {{ startTime: number, autoplay: boolean, recoveryAttempt?: number }} options
+   * @returns {Promise<void>}
+   */
+  async function reloadAudioAt(path, options) {
+    await waitForPlayerEmpty();
+    if (path !== selectedFile) return;
+    // Another load took the selection while this one waited. Starting a second
+    // one would abort it, so the newest request is the one that continues.
+    return loadAudioFileNow(path, options);
+  }
+
+  /**
+   * The player dropped its source because a seek arrived while the stream was
+   * still loading. Start the same file again at that position, after any file
+   * switch the user made meanwhile has had its chance to win.
+   * @param {{ path: string, time: number, playing: boolean }} detail
+   */
+  async function handleStreamSeekRequest(detail) {
+    if (!$isAuthenticated || !$settings.rangeStreaming || !detail?.path) {
+      return;
+    }
+    if (audioFile?.originalName !== detail.path) {
+      return;
+    }
+    if (audioFile?.mode !== "stream") {
+      return;
+    }
+
+    // Selecting the same file again is what recovers a stalled stream, and the
+    // user has no way to do it: the file browser only reacts to another file.
+    // So a request the player makes while it waits for a source is answered
+    // for as long as the user keeps asking, not once.
+    await reloadAudioAt(detail.path, {
+      startTime: detail.time,
+      autoplay: detail.playing,
+    });
+  }
+
+  // Subscribe to the player's seek announcements. A callback instead of a DOM
+  // event: an event would re-enter the player while `seekToTime` is still
+  // running, and the second restart would abort the first one's source.
+  $effect(() => {
+    if (!playerComponent) return;
+    const unsubscribe = playerComponent.onStreamSeekRequest(
+      handleStreamSeekRequest,
+    );
+    return () => {
+      unsubscribe();
+    };
+  });
 
   // Function to handle folder selection
   /**
@@ -2218,7 +2571,7 @@
     initAuth();
 
     // Add auth headers to all fetch requests
-    const originalFetch = window.fetch;
+    const originalFetch = window.fetch.bind(window);
     window.fetch = async (url, options = {}) => {
       const headers = getAuthHeaders();
       options.headers = {
@@ -2226,17 +2579,27 @@
         ...options.headers,
       };
 
-      const response = await originalFetch(url, options);
+      const writePath = metadataWritePath(url, options);
+      const pausedStreaming = writePath
+        ? pauseStreamingForMetadataWrite(writePath)
+        : false;
 
-      // If unauthorized, logout
-      if (response.status === 401) {
-        logout();
+      try {
+        const response = await originalFetch(url, options);
+
+        // If unauthorized, logout
+        if (response.status === 401) {
+          logout();
+        }
+
+        return response;
+      } finally {
+        if (pausedStreaming) resumeStreamingAfterMetadataWrite();
       }
-
-      return response;
     };
 
     window.addEventListener("refreshFileTree", loadFileTree);
+    window.addEventListener("stream-playback-error", handleStreamPlaybackError);
     scrollSelectedIntoView();
 
     checkVersion();
@@ -2320,9 +2683,17 @@
 
     return () => {
       clearScrollTimer();
+      if (streamResumeTimer !== null) {
+        clearTimeout(streamResumeTimer);
+        streamResumeTimer = null;
+      }
       resetDragState();
       window.fetch = originalFetch; // Restore original fetch
       window.removeEventListener("refreshFileTree", loadFileTree);
+      window.removeEventListener(
+        "stream-playback-error",
+        handleStreamPlaybackError,
+      );
       window.removeEventListener("beforeunload", handleBeforeUnload);
       document.removeEventListener("dragstart", handleDocumentDragStart);
       document.removeEventListener("dragend", handleDocumentDragEnd);
@@ -2399,9 +2770,18 @@
       );
 
       if (isAudio) {
-        // Only load if it's a different file or audioFile is null
-        if (!audioFile || audioFile.originalName !== selectedFile) {
-          loadAudioFile(selectedFile);
+        // Reload on a different file, or when the streaming setting changed
+        // the way this file is loaded. Toggling the setting keeps the position.
+        const mode = $settings.rangeStreaming ? "stream" : "blob";
+        const sameFile = audioFile?.originalName === selectedFile;
+        if (!audioFile || !sameFile || audioFile.mode !== mode) {
+          const resume = sameFile
+            ? playerComponent?.capturePlaybackState?.()
+            : null;
+          loadAudioFile(
+            selectedFile,
+            resume ? { startTime: resume.time, autoplay: resume.playing } : {},
+          );
         }
       } else if (audioFile) {
         // Selected file is not audio but we have an audio file loaded - clear it

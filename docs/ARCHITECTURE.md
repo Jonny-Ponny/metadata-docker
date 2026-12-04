@@ -112,7 +112,11 @@ compatibility. New code should import the owning module directly.
   failures keep a clear category and status without leaking exception text.
 - Downloads use short-lived download tokens (scope `download`) in the query
   string so a browser can save the file without putting the session token in a
-  URL. Session routes reject download tokens and vice versa.
+  URL. Audio playback can use a longer-lived, path-scoped audio token (scope
+  `audio`) with `/api/audio/stream?token=...`, which lets the native `<audio>`
+  element issue range requests without the `Authorization` header. Session
+  routes reject both token scopes and the scoped routes reject each other's
+  tokens.
 
 ## Formats and metadata
 
@@ -317,7 +321,45 @@ The player bar is app chrome, not page content, and the lyrics editor needs it
 to play and pause while the user taps along. It is marked
 `data-dialog-companion` and `hidingOutside()` skips those subtrees, so the bar
 stays clickable under every dialog (its own stacking keeps it above the
-overlay). The lyrics panel also carries `data-player-space`: Space is the
+overlay).
+
+Playback uses a full-blob URL by default. The opt-in `rangeStreaming` setting
+makes `loadAudioFile()` request a path-scoped audio token and set the `<audio>`
+src to `/api/audio/stream?token=...`, so the browser can seek with byte ranges.
+Because a tag write replaces the file, `App.svelte` watches metadata writes in
+its fetch wrapper: in stream mode it pauses and unloads the player before a
+write that targets the playing file (or a folder containing it), then reloads
+the track at the captured position after a short quiet period. The setting is
+per browser in localStorage, like `enablePlayer`; the selection effect compares
+`audioFile.mode` with the setting so toggling it reloads the current track.
+
+A seek while the element is still fetching (`networkState` `NETWORK_LOADING`)
+used to look stuck: the player restarted the source on the theory that a
+`currentTime` jump would only queue another fetch. Restarting was the wrong
+answer — dropping the source while its request is open is what left Firefox
+rejecting every later source (B-53). Once the element has the track's metadata
+(`readyState >= 1`) it can seek itself: it aborts its own request and fetches
+the target from the same URL, so the source is never detached and no new token
+is minted. That also covers a seek made while the first chunk is arriving, and a
+seek made while a restart's replacement is still loading.
+
+Only with no playable source, or no metadata at all, does the player drop its
+source (which closes the request, exactly like a file switch) and report the
+target to `App.svelte` through the `onStreamSeekRequest` subscription. That is a
+callback rather than a DOM event on purpose: a bubbling event would re-enter
+`seekToTime` while it is still running. The app mints a new token and replays the
+track from the new position, pausing if it was paused. Every load waits for the
+element to fire `emptied` first, because a new `src` assigned while the old
+request is still being torn down is ignored; a source that is already gone needs
+no wait. A seek before the metadata arrives is queued and applied by the
+`loadedmetadata` handler.
+
+The restart window (`reloading` / `restartInFlight` / `isRestartWindowOpen`) is
+deliberately bounded: an abort the browser reports for the dropped request is
+ignored, but the same error arriving after the window closes is the track's own
+failure and still reaches the app's once-only recovery.
+
+The lyrics panel also carries `data-player-space`: Space is the
 player key there instead of activating the focused editor button.
 `topDialogTakesPlayerSpace()` reads that marker, so other dialogs (settings
 checkboxes, for example) keep their native Space handling.
