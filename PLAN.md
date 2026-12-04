@@ -124,8 +124,8 @@ image build. What remains is optional hardening and new features.
   adding/deleting selected lines, selecting a line with Enter (the lyrics are
   real buttons, so Tab reaches them), a selection that resets whenever the
   editor opens, and an optional Follow toggle for scrolling to the playing
-  line (on by default). Keyboard row navigation is not
-  planned: the whole-lyrics modal covers keyboard editing. Details:
+  line (on by default). Up/Down jump between timestamps, Left/Right nudge the
+  playing line and `F`/`A` toggle Follow and the shift scope. Details:
   [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#lyrics-editor).
 
 ## Planned
