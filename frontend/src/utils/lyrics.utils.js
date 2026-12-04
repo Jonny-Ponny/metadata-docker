@@ -56,6 +56,47 @@ export function findActiveLine(timestamps, currentTime) {
   return activeLine;
 }
 
+/**
+ * Find the previous or next line with a real timestamp.
+ *
+ * Navigation is by line index rather than by playback time, so a key press
+ * always moves exactly one timed line even when the live position is only a
+ * centisecond away from the current timestamp. Placeholder lines are skipped,
+ * and so are lines that repeat the active line's timestamp: seeking to the
+ * same time cannot move playback, so it would look like the key did nothing.
+ *
+ * @param {string[]} timestamps - Timestamp strings (may contain placeholders)
+ * @param {number} activeIndex - Current active line, or -1 before the first one
+ * @param {1 | -1} direction - -1 for the previous line, 1 for the next
+ * @returns {number} Index of the adjacent timed line, or -1 when there is none
+ */
+export function findAdjacentTimedLine(timestamps, activeIndex, direction) {
+  const step = direction < 0 ? -1 : 1;
+  if (step < 0 && activeIndex < 0) return -1;
+
+  const current = timestamps[activeIndex];
+  const currentSeconds = isRealTimestamp(current)
+    ? parseTimestampToSeconds(current)
+    : null;
+
+  for (
+    let index = activeIndex + step;
+    index >= 0 && index < timestamps.length;
+    index += step
+  ) {
+    if (!isRealTimestamp(timestamps[index])) continue;
+    if (
+      currentSeconds !== null &&
+      parseTimestampToSeconds(timestamps[index]) === currentSeconds
+    ) {
+      continue;
+    }
+    return index;
+  }
+
+  return -1;
+}
+
 // Standard LRC metadata tags. Any other bracketed line is treated as lyrics.
 const ID_TAG_KEYS = new Set([
   "ti",
