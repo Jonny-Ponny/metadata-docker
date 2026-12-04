@@ -1137,4 +1137,192 @@ describe("LRCEditor line selection", () => {
       ).disabled,
     ).toBe(true);
   });
+
+  /**
+   * @returns {import("vitest").Mock}
+   */
+  function watchSeeks() {
+    const seek = vi.fn();
+    window.addEventListener("lyrics-seek", seek);
+    return seek;
+  }
+
+  it("jumps to the next and previous timestamp with the arrow keys", async () => {
+    render(LRCEditor, { props: threeLines });
+    const seek = watchSeeks();
+
+    window.dispatchEvent(
+      new CustomEvent("player-time-update", { detail: { time: 11 } }),
+    );
+    await tick();
+    await fireEvent.keyDown(document.body, { key: "ArrowDown" });
+
+    expect(seek).toHaveBeenCalledTimes(1);
+    expect(seek.mock.calls[0][0].detail.time).toBe(20);
+
+    window.dispatchEvent(
+      new CustomEvent("player-time-update", { detail: { time: 21 } }),
+    );
+    await tick();
+    await fireEvent.keyDown(document.body, { key: "ArrowUp" });
+
+    expect(seek).toHaveBeenCalledTimes(2);
+    expect(seek.mock.calls[1][0].detail.time).toBe(10);
+    window.removeEventListener("lyrics-seek", seek);
+  });
+
+  it("skips untimed lines when jumping between timestamps", async () => {
+    render(LRCEditor, {
+      props: {
+        isOpen: true,
+        initialLyrics: "[00:10.00]one\n\n[00:20.00]three",
+      },
+    });
+    const seek = watchSeeks();
+
+    window.dispatchEvent(
+      new CustomEvent("player-time-update", { detail: { time: 11 } }),
+    );
+    await tick();
+    await fireEvent.keyDown(document.body, { key: "ArrowDown" });
+
+    expect(seek).toHaveBeenCalledTimes(1);
+    expect(seek.mock.calls[0][0].detail.time).toBe(20);
+    window.removeEventListener("lyrics-seek", seek);
+  });
+
+  it("reports when there is no previous or next timestamp", async () => {
+    render(LRCEditor, { props: threeLines });
+    const seek = watchSeeks();
+
+    window.dispatchEvent(
+      new CustomEvent("player-time-update", { detail: { time: 11 } }),
+    );
+    await tick();
+    await fireEvent.keyDown(document.body, { key: "ArrowUp" });
+
+    expect(get(toast).at(-1)?.message).toBe("No previous timestamp");
+    expect(seek).not.toHaveBeenCalled();
+
+    window.dispatchEvent(
+      new CustomEvent("player-time-update", { detail: { time: 31 } }),
+    );
+    await tick();
+    await fireEvent.keyDown(document.body, { key: "ArrowDown" });
+
+    expect(get(toast).at(-1)?.message).toBe("No next timestamp");
+    expect(seek).not.toHaveBeenCalled();
+    window.removeEventListener("lyrics-seek", seek);
+  });
+
+  it("shifts the playing line with Left/Right and seeks to its new time", async () => {
+    render(LRCEditor, { props: threeLines });
+    const seek = watchSeeks();
+
+    // The selection is a different line from the one playback is on.
+    await clickLine(2);
+    window.dispatchEvent(
+      new CustomEvent("player-time-update", { detail: { time: 21 } }),
+    );
+    await tick();
+
+    await fireEvent.keyDown(document.body, { key: "ArrowRight" });
+
+    expect(screen.getAllByText("[00:20.50]").length).toBeGreaterThan(0);
+    expect(seek).toHaveBeenCalledTimes(1);
+    expect(seek.mock.calls[0][0].detail.time).toBe(20.5);
+    expect(isSelected(2)).toBe(true);
+    expect(isSelected(1)).toBe(false);
+
+    // A second press must still act on the same line, even though playback
+    // has not reported the new position yet.
+    await fireEvent.keyDown(document.body, { key: "ArrowRight" });
+
+    expect(screen.getAllByText("[00:21.00]").length).toBeGreaterThan(0);
+    expect(seek).toHaveBeenCalledTimes(2);
+    expect(seek.mock.calls[1][0].detail.time).toBe(21);
+    window.removeEventListener("lyrics-seek", seek);
+  });
+
+  it("does not shift without a playing line", async () => {
+    render(LRCEditor, { props: threeLines });
+    const seek = watchSeeks();
+
+    await fireEvent.keyDown(document.body, { key: "ArrowRight" });
+
+    expect(get(toast).at(-1)?.message).toBe("No playing line to shift");
+    expect(seek).not.toHaveBeenCalled();
+    window.removeEventListener("lyrics-seek", seek);
+  });
+
+  it("toggles follow playback with F", async () => {
+    render(LRCEditor, { props: threeLines });
+    const follow = screen.getByRole("button", { name: "Follow" });
+
+    expect(follow.getAttribute("aria-pressed")).toBe("true");
+
+    await fireEvent.keyDown(document.body, { key: "f" });
+    expect(follow.getAttribute("aria-pressed")).toBe("false");
+
+    await fireEvent.keyDown(document.body, { key: "f" });
+    expect(follow.getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("toggles the shift scope with A", async () => {
+    render(LRCEditor, { props: threeLines });
+
+    await clickLine(1);
+    await fireEvent.keyDown(document.body, { key: "a" });
+
+    expect(
+      screen
+        .getByRole("button", { name: "Selected (1)" })
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+
+    await fireEvent.keyDown(document.body, { key: "a" });
+
+    expect(
+      screen.getByRole("button", { name: "All" }).getAttribute("aria-pressed"),
+    ).toBe("true");
+  });
+
+  it("warns when the scope shortcut has nothing selected", async () => {
+    render(LRCEditor, { props: threeLines });
+
+    await fireEvent.keyDown(document.body, { key: "a" });
+
+    expect(get(toast).at(-1)?.message).toBe("Select the lines to shift first");
+    expect(
+      screen.getByRole("button", { name: "All" }).getAttribute("aria-pressed"),
+    ).toBe("true");
+  });
+
+  it("leaves arrow keys to a focused text field", async () => {
+    render(LRCEditor, { props: threeLines });
+    const seek = watchSeeks();
+
+    const input = screen.getByLabelText("Shift amount in seconds");
+    await fireEvent.keyDown(input, { key: "ArrowRight" });
+
+    expect(seek).not.toHaveBeenCalled();
+    expect(screen.getAllByText("[00:10.00]").length).toBeGreaterThan(0);
+    window.removeEventListener("lyrics-seek", seek);
+  });
+
+  it("does not run shortcuts behind the timestamp editor", async () => {
+    render(LRCEditor, { props: threeLines });
+    const seek = watchSeeks();
+
+    await fireEvent.click(screen.getByLabelText("Edit timestamp for line 1"));
+    await tick();
+
+    await fireEvent.keyDown(
+      screen.getByRole("button", { name: "Use Current Playback Time" }),
+      { key: "ArrowDown" },
+    );
+
+    expect(seek).not.toHaveBeenCalled();
+    window.removeEventListener("lyrics-seek", seek);
+  });
 });

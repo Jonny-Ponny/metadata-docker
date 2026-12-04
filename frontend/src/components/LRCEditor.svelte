@@ -15,12 +15,15 @@
     buildLrc,
     downloadTextFile,
     findActiveLine,
+    findAdjacentTimedLine,
     isRealTimestamp,
+    isTypingTarget,
     TIMESTAMP_PLACEHOLDER,
     toast,
     keepFocusInDialog,
     keepTabInDialog,
     dialogOpenEffect,
+    topDialog,
   } from "../utils/index.js";
 
   // Import the old modals
@@ -322,6 +325,67 @@
   }
 
   /**
+   * Move playback to a line's timestamp and keep that line highlighted while
+   * the player catches up. Used by the keyboard navigation, which needs the
+   * same line to stay current for repeated presses.
+   * @param {number} index
+   * @returns {boolean} whether the line had a timestamp to seek to
+   */
+  function seekToTimestamp(index) {
+    if (!isTimed(index)) return false;
+
+    currentActiveLine = index;
+    const targetTime = parseTimestampToSeconds(timestamps[index]);
+    window.dispatchEvent(
+      new CustomEvent("lyrics-seek", { detail: { time: targetTime } }),
+    );
+    requestAnimationFrame(() => scrollToCurrentLine());
+    return true;
+  }
+
+  /**
+   * The live playback position, falling back to the last timeupdate when no
+   * player answers. Reading it fresh keeps a jump from landing on the line the
+   * highlight was on a moment ago.
+   * @returns {number}
+   */
+  function readLivePlaybackTime() {
+    /** @type {number | null} */
+    let liveTime = null;
+    window.dispatchEvent(
+      new CustomEvent("get-current-time", {
+        detail: {
+          callback: (/** @type {number} */ time) => {
+            if (Number.isFinite(time)) liveTime = time;
+          },
+        },
+      }),
+    );
+    return liveTime ?? currentPlaybackTime;
+  }
+
+  /**
+   * Jump to the previous or next timed line. The selection is deliberately
+   * left alone: the keyboard walks playback, not the lines that edits apply to.
+   * @param {1 | -1} direction
+   */
+  function jumpToAdjacentTimestamp(direction) {
+    const activeIndex = findActiveLine(timestamps, readLivePlaybackTime());
+    const targetIndex = findAdjacentTimedLine(
+      timestamps,
+      activeIndex,
+      direction,
+    );
+
+    if (targetIndex === -1) {
+      toast.info(direction < 0 ? "No previous timestamp" : "No next timestamp");
+      return;
+    }
+
+    seekToTimestamp(targetIndex);
+  }
+
+  /**
    * @param {number} currentTime
    */
   function updateActiveLine(currentTime) {
@@ -583,8 +647,14 @@
    * @param {number} direction - -1 earlier, 1 later
    * @param {number[]} indices - The lines whose timestamps may move
    * @param {"all" | "selected" | "line"} what
+   * @param {{ quiet?: boolean, seekToNewTime?: boolean }} [options]
    */
-  function shiftLines(direction, indices, what) {
+  function shiftLines(
+    direction,
+    indices,
+    what,
+    { quiet = false, seekToNewTime = false } = {},
+  ) {
     const amount = Math.abs(Number(shiftAmount));
     if (!Number.isFinite(amount) || amount === 0) {
       toast.info("Enter a non-zero shift amount");
@@ -618,6 +688,15 @@
     // the buttons can be pressed again; the line count did not change, so the
     // selected indices are still valid.
     refreshAfterBulkEdit({ resetActive: false, keepSelection: true });
+
+    // Keyboard nudges seek to the line's new time so the same line stays
+    // active for the next press, instead of the highlight moving to whichever
+    // line now sits under the old playback position.
+    if (seekToNewTime && indices.length === 1) {
+      seekToTimestamp(indices[0]);
+    }
+
+    if (quiet) return;
 
     const label = `${delta > 0 ? "+" : ""}${delta.toFixed(2)}s`;
     toast.success(
@@ -663,6 +742,23 @@
   }
 
   /**
+   * Switch the footer between every line and the selection. The Selected
+   * button is disabled without a selection, so the shortcut must not put the
+   * editor into a scope that has nothing to act on.
+   */
+  function toggleShiftScope() {
+    if (shiftScope === "selected") {
+      shiftScope = "all";
+      return;
+    }
+    if (selectedLines.size === 0) {
+      toast.info("Select the lines to shift first");
+      return;
+    }
+    shiftScope = "selected";
+  }
+
+  /**
    * A row's −/+ buttons, which move that line only and leave the selection
    * alone.
    * @param {number} index
@@ -670,6 +766,24 @@
    */
   function nudgeLine(index, direction) {
     shiftLines(direction, [index], "line");
+  }
+
+  /**
+   * The arrow-key nudge. It always acts on the playing line, never on the
+   * selection, and keeps that line active by seeking to its new timestamp.
+   * @param {number} direction
+   */
+  function nudgePlayingLine(direction) {
+    const index = currentActiveLine;
+    if (index === -1 || index >= timestamps.length) {
+      toast.info("No playing line to shift");
+      return;
+    }
+
+    shiftLines(direction, [index], "line", {
+      quiet: true,
+      seekToNewTime: true,
+    });
   }
 
   // ========== LINE STRUCTURE ==========
@@ -843,22 +957,54 @@
    * @param {KeyboardEvent} e
    */
   function handleKeydown(e) {
+    if (e.defaultPrevented) return;
+
     // Escape is handled by `dialogOpenEffect` above, so it closes the editor
     // only when nothing was opened on top of it.
     if (e.key === "Escape") return;
 
-    // Ignore if focus is inside an input/textarea or content-editable
-    const target = /** @type {HTMLElement} */ (e.target);
-    if (
-      target.tagName === "INPUT" ||
-      target.tagName === "TEXTAREA" ||
-      target.isContentEditable
-    ) {
-      return;
-    }
+    // Ignore if focus is inside an input, textarea, select or content-editable.
+    if (isTypingTarget(e.target)) return;
+
+    // A dialog opened from the editor owns the keyboard while it is on top,
+    // including the keys it lets bubble so its own fields keep working.
+    const top = topDialog();
+    if (top !== null && top !== panel) return;
+
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
 
     const key = e.key.toLowerCase();
-    if (key === "s") {
+    const isNavigationKey =
+      e.key === "ArrowUp" ||
+      e.key === "ArrowDown" ||
+      e.key === "ArrowLeft" ||
+      e.key === "ArrowRight" ||
+      key === "f" ||
+      key === "a";
+
+    // The seek keys would otherwise fire on every browser repeat and restart
+    // the stream over and over; the existing stamp keys keep their repeat.
+    if (isNavigationKey && e.repeat) return;
+
+    if (e.key === "ArrowUp") {
+      e.preventDefault();
+      jumpToAdjacentTimestamp(-1);
+    } else if (e.key === "ArrowDown") {
+      e.preventDefault();
+      jumpToAdjacentTimestamp(1);
+    } else if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      nudgePlayingLine(-1);
+    } else if (e.key === "ArrowRight") {
+      e.preventDefault();
+      nudgePlayingLine(1);
+    } else if (key === "f") {
+      e.preventDefault();
+      toggleFollowPlayback();
+    } else if (key === "a") {
+      e.preventDefault();
+      toggleShiftScope();
+    } else if (key === "s") {
       e.preventDefault();
       insertCurrentTimeToNextLine();
     } else if (key === "c") {
@@ -1130,7 +1276,12 @@
              because they are cells of the same grid row, so the columns never
              need to be re-measured or re-equalised. -->
         <div class="lyric-table-wrapper">
-          <div class="lyric-table" role="table" aria-label="Lyrics">
+          <div
+            class="lyric-table"
+            role="table"
+            aria-label="Lyrics"
+            aria-keyshortcuts="ArrowUp ArrowDown ArrowLeft ArrowRight"
+          >
             <div class="lyric-table-header" role="row">
               <div class="column-header timestamp-header" role="columnheader">
                 Timestamps
@@ -1302,14 +1453,19 @@
             >
               +
             </button>
-            <div class="shift-scope" role="group" aria-label="Shift scope">
+            <div
+              class="shift-scope"
+              role="group"
+              aria-label="Shift scope"
+              aria-keyshortcuts="A"
+            >
               <button
                 type="button"
                 class="scope-btn"
                 class:active={shiftScope === "all"}
                 aria-pressed={shiftScope === "all"}
                 onclick={() => (shiftScope = "all")}
-                title="Shift every timestamp">All</button
+                title="Shift every timestamp. Shortcut: A">All</button
               >
               <button
                 type="button"
@@ -1318,7 +1474,7 @@
                 aria-pressed={shiftScope === "selected"}
                 onclick={() => (shiftScope = "selected")}
                 disabled={selectedLines.size === 0}
-                title="Shift only the selected lines"
+                title="Shift only the selected lines. Shortcut: A"
               >
                 Selected{selectedLines.size > 0
                   ? ` (${selectedLines.size})`
@@ -1356,10 +1512,11 @@
             class="follow-toggle"
             class:active={followPlayback}
             aria-pressed={followPlayback}
+            aria-keyshortcuts="F"
             onclick={toggleFollowPlayback}
             title={followPlayback
-              ? "Stop scrolling to the playing line"
-              : "Scroll the lyrics to the playing line"}
+              ? "Stop scrolling to the playing line. Shortcut: F"
+              : "Scroll the lyrics to the playing line. Shortcut: F"}
           >
             <span class="follow-check" aria-hidden="true"
               >{followPlayback ? "✓" : ""}</span
