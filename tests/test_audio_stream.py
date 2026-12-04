@@ -176,6 +176,55 @@ def test_stream_returns_200_when_an_if_range_validator_mismatches(
     assert response.data == data
 
 
+def test_stream_serves_a_range_when_if_none_match_matches(
+    client, auth_headers, audio_file, music_root
+):
+    song = audio_file(".mp3")
+    data = song.read_bytes()
+    token = _audio_token(client, auth_headers, song, music_root)
+
+    # Chromium caches the ETag per file, not per token URL, so the next stream
+    # of the same file carries it in `If-None-Match`. That validator matches,
+    # and the requested range must still be served. Rewriting the 206 into a
+    # full response read a private range-wrapper attribute and answered 500
+    # (B-54), which stalled playback.
+    first = client.get("/api/audio/stream", query_string={"token": token})
+    etag = first.headers["ETag"]
+
+    response = client.get(
+        "/api/audio/stream",
+        query_string={"token": token},
+        headers={"Range": "bytes=10-19", "If-None-Match": etag},
+    )
+
+    assert response.status_code == 206
+    assert response.headers["Content-Range"] == f"bytes 10-19/{len(data)}"
+    assert response.data == data[10:20]
+
+
+def test_stream_serves_a_range_when_if_modified_since_matches(
+    client, auth_headers, audio_file, music_root
+):
+    song = audio_file(".mp3")
+    data = song.read_bytes()
+    token = _audio_token(client, auth_headers, song, music_root)
+
+    # The same bug through the date validator: a matching `If-Modified-Since`
+    # is not a stale range and must not replace the 206 with a full response.
+    first = client.get("/api/audio/stream", query_string={"token": token})
+    last_modified = first.headers["Last-Modified"]
+
+    response = client.get(
+        "/api/audio/stream",
+        query_string={"token": token},
+        headers={"Range": "bytes=0-9", "If-Modified-Since": last_modified},
+    )
+
+    assert response.status_code == 206
+    assert response.headers["Content-Range"] == f"bytes 0-9/{len(data)}"
+    assert response.data == data[:10]
+
+
 def test_stream_supports_head_requests(client, auth_headers, audio_file, music_root):
     song = audio_file(".mp3")
     size = song.stat().st_size
