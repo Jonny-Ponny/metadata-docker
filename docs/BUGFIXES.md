@@ -630,6 +630,25 @@ continue` (and keep the directory-level `PermissionError` handling).
       `seeks in place while the stream has data and restarts only when it has
       none`, `seeks in place while a freshly selected stream is still loading`.
 
+- [x] **B-54 (P1) Chromium stream requests answered 500 when the file's
+      validator matched.**
+      `_serve_audio_file()` handled the range with `make_conditional()`, then
+      treated a `206` as stale whenever `is_resource_modified()` reported the
+      resource unchanged. Chromium caches the ETag per file rather than per
+      token URL, so its next range request for that file carried the ETag in
+      `If-None-Match` and the condition was true on nearly every seek. The
+      fallback rewound the response through `response.response._file`, but
+      werkzeug 3.1 wraps the body in `_RangeWrapper`, which has no `_file`: the
+      route raised `AttributeError` and answered 500. Chromium then reported
+      `PIPELINE_ERROR_READ` and the player stalled.
+      **Fix:** drop the fallback. `make_conditional()` already follows RFC 9110
+      for `If-Range` (a stale validator leaves the response a full 200), and a
+      matching `If-None-Match` is not a stale range: the 206 is what the media
+      element needs.
+      **Tests:** `tests/test_audio_stream.py` -
+      `test_stream_serves_a_range_when_if_none_match_matches`,
+      `test_stream_serves_a_range_when_if_modified_since_matches`.
+
 ## Regression tests
 
 Each bug above is pinned by at least one test, so a fix cannot be reverted
@@ -694,3 +713,4 @@ silently.
 |      | `frontend/src/components/__tests__/Player.test.js` - `keeps a seek in place while the replacement of a restart loads` |
 |      | `frontend/src/__tests__/App.test.js` - `seeks in place while the stream has data and restarts only when it has none` |
 |      | `frontend/src/__tests__/App.test.js` - `seeks in place while a freshly selected stream is still loading` |
+| B-54 | `test_audio_stream.py::test_stream_serves_a_range_when_if_none_match_matches`, `test_audio_stream.py::test_stream_serves_a_range_when_if_modified_since_matches` |
