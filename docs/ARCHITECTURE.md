@@ -334,18 +334,19 @@ per browser in localStorage, like `enablePlayer`; the selection effect compares
 `audioFile.mode` with the setting so toggling it reloads the current track.
 
 A seek while the element is still fetching (`networkState` `NETWORK_LOADING`)
-cannot always move in place: until data has buffered the element keeps waiting
-on its outstanding request and ignores further `currentTime` jumps, so on a slow
-link the player looked stuck. Restarting the source was the wrong answer for
-that: dropping it while the request is open is what left Firefox rejecting every
-later source, so the player now splits the two cases.
+used to look stuck: the player restarted the source on the theory that a
+`currentTime` jump would only queue another fetch. Restarting was the wrong
+answer — dropping the source while its request is open is what left Firefox
+rejecting every later source (B-53). Once the element has the track's metadata
+(`readyState >= 1`) it can seek itself: it aborts its own request and fetches
+the target from the same URL, so the source is never detached and no new token
+is minted. That also covers a seek made while the first chunk is arriving, and a
+seek made while a restart's replacement is still loading.
 
-When the element has data to jump within (`readyState >= 3`) it seeks there, even
-if its request is still open, and no new stream request is made. Only with no
-playable source, or too little data buffered, does the player drop its source
-(which closes the request, exactly like a file switch) and report the target to
-`App.svelte` through the `onStreamSeekRequest` subscription. That is a callback
-rather than a DOM event on purpose: a bubbling event would re-enter
+Only with no playable source, or no metadata at all, does the player drop its
+source (which closes the request, exactly like a file switch) and report the
+target to `App.svelte` through the `onStreamSeekRequest` subscription. That is a
+callback rather than a DOM event on purpose: a bubbling event would re-enter
 `seekToTime` while it is still running. The app mints a new token and replays the
 track from the new position, pausing if it was paused. Every load waits for the
 element to fire `emptied` first, because a new `src` assigned while the old

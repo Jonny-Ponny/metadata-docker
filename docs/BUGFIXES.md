@@ -613,17 +613,22 @@ continue` (and keep the directory-level `PermissionError` handling).
       `restartInFlight`, `isAbortOfRestart`) treated each failure as the seek's
       own abort, so no recovery ran, the bar collapsed, and only selecting
       another file recovered playback.
-      **Fix:** `seek()` and `seekToTime()` move within the source when it has
-      buffered data (`readyState >= 3`), even while its request is open, and
-      only fall back to a restart when there is no playable source or too
-      little data to jump within. A seek before the metadata still queues its
-      target. `canStartStream()` treats a source the app supplied but which never
+      **Fix:** `seek()` and `seekToTime()` move within the source as soon as it
+      has metadata (`readyState >= 1`), even while its request is open, and only
+      fall back to a restart when there is no playable source or no metadata to
+      seek within. That also covers a seek made while the first chunk is still
+      arriving and a seek made while a restart's replacement is loading:
+      restarting either detached an open request again and wedged the element
+      the same way. A seek before the metadata still queues its target.
+      `canStartStream()` treats a source the app supplied but which never
       started loading as unplayable, so Play asks for a fresh one instead of
       calling `play()` on it.
       **Tests:** `frontend/src/components/__tests__/Player.test.js` - `moves a
-      seek within the buffered source instead of restarting it`;
-      `frontend/src/__tests__/App.test.js` - `seeks in place while the stream has
-      data and restarts only when it has none`.
+      seek within the buffered source instead of restarting it`, `moves a seek
+      within a source that has only its metadata`, `keeps a seek in place while
+      the replacement of a restart loads`; `frontend/src/__tests__/App.test.js` -
+      `seeks in place while the stream has data and restarts only when it has
+      none`, `seeks in place while a freshly selected stream is still loading`.
 
 ## Regression tests
 
@@ -685,4 +690,7 @@ silently.
 | B-51 | `test_version.py::test_a_prerelease_build_sees_the_final_release`                                                    |
 | B-52 | `test_downloads.py::test_download_token_expiry_is_absolute_utc`, `test_auth.py::test_login_token_expiry_is_absolute_utc` |
 | B-53 | `frontend/src/components/__tests__/Player.test.js` - `moves a seek within the buffered source instead of restarting it` |
+|      | `frontend/src/components/__tests__/Player.test.js` - `moves a seek within a source that has only its metadata` |
+|      | `frontend/src/components/__tests__/Player.test.js` - `keeps a seek in place while the replacement of a restart loads` |
 |      | `frontend/src/__tests__/App.test.js` - `seeks in place while the stream has data and restarts only when it has none` |
+|      | `frontend/src/__tests__/App.test.js` - `seeks in place while a freshly selected stream is still loading` |
