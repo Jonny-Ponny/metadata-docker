@@ -319,50 +319,11 @@ browser is about to move focus.
 
 The player bar is app chrome, not page content, and the lyrics editor needs it
 to play and pause while the user taps along. It is marked
-`data-dialog-companion` and `hidingOutside()` skips those subtrees, so the bar
-stays clickable under every dialog (its own stacking keeps it above the
-overlay).
-
-Playback uses a full-blob URL by default. The opt-in `rangeStreaming` setting
-makes `loadAudioFile()` request a path-scoped audio token and set the `<audio>`
-src to `/api/audio/stream?token=...`, so the browser can seek with byte ranges.
-Because a tag write replaces the file, `App.svelte` watches metadata writes in
-its fetch wrapper: in stream mode it pauses and unloads the player before a
-write that targets the playing file (or a folder containing it), then reloads
-the track at the captured position after a short quiet period. The setting is
-per browser in localStorage, like `enablePlayer`; the selection effect compares
-`audioFile.mode` with the setting so toggling it reloads the current track.
-
-A seek while the element is still fetching (`networkState` `NETWORK_LOADING`)
-used to look stuck: the player restarted the source on the theory that a
-`currentTime` jump would only queue another fetch. Restarting was the wrong
-answer — dropping the source while its request is open is what left Firefox
-rejecting every later source (B-53). Once the element has the track's metadata
-(`readyState >= 1`) it can seek itself: it aborts its own request and fetches
-the target from the same URL, so the source is never detached and no new token
-is minted. That also covers a seek made while the first chunk is arriving, and a
-seek made while a restart's replacement is still loading.
-
-Only with no playable source, or no metadata at all, does the player drop its
-source (which closes the request, exactly like a file switch) and report the
-target to `App.svelte` through the `onStreamSeekRequest` subscription. That is a
-callback rather than a DOM event on purpose: a bubbling event would re-enter
-`seekToTime` while it is still running. The app mints a new token and replays the
-track from the new position, pausing if it was paused. Every load waits for the
-element to fire `emptied` first, because a new `src` assigned while the old
-request is still being torn down is ignored; a source that is already gone needs
-no wait. A seek before the metadata arrives is queued and applied by the
-`loadedmetadata` handler.
-
-The restart window (`reloading` / `restartInFlight` / `isRestartWindowOpen`) is
-deliberately bounded: an abort the browser reports for the dropped request is
-ignored, but the same error arriving after the window closes is the track's own
-failure and still reaches the app's once-only recovery.
-
-The lyrics panel also carries `data-player-space`: Space is the
-player key there instead of activating the focused editor button.
-`topDialogTakesPlayerSpace()` reads that marker, so other dialogs (settings
-checkboxes, for example) keep their native Space handling.
+`data-dialog-companion`, which `hidingOutside()` skips, so it stays clickable
+under every dialog (its own stacking keeps it above the overlay). The lyrics
+panel also carries `data-player-space`: Space plays/pauses there instead of
+activating the focused button. `topDialogTakesPlayerSpace()` reads that marker,
+so other dialogs (settings checkboxes, for example) keep native Space handling.
 
 Dialogs that also block app shortcuts (the lyrics text and timestamp editors)
 stop those keys in the capture phase but must let **Escape and Tab** through:
@@ -483,13 +444,13 @@ Editing actions all act on the selection:
   stays open. Editing is pointer-only: there is no keyboard row cursor, and
   Enter on the focused lyric button selects rather than edits. The whole-lyrics
   modal is the keyboard path.
-- **Footer shift** - the −/+ buttons move every timestamp, or only the
+- **Footer shift** - the -/+ buttons move every timestamp, or only the
   selection when the `Selected (n)` scope is active. `shiftTimestampSelection`
   moves exactly those lines and refuses a move that would cross the nearest
   timed line on either side, including a neighbour that moves with the
   selection. The selection survives a shift, so one capture is rarely the
   right amount and the buttons can be pressed repeatedly.
-- **Per-row −/+** - the same amount applied to one line, leaving the selection
+- **Per-row -/+** - the same amount applied to one line, leaving the selection
   alone.
 - **+ Line / Delete** - `insertLyricLine`/`deleteLyricLines` keep the lyrics
   and the timestamp array aligned; the new line starts untimed and opens for
@@ -502,6 +463,14 @@ on playback, never on the selection, which the button's hint says explicitly. At
 the last line `S` reports that there is no next line instead of silently doing
 nothing.
 
+The keyboard works on playback, not the selection. Up/Down jump to the
+previous/next timed line (`findAdjacentTimedLine` skips placeholders and
+duplicate timestamps), seek there and start playback. Left/Right nudge the
+playing line by the footer amount and seek to its new timestamp, so repeated
+presses keep acting on the same line. `F` toggles Follow and `A` switches the
+footer scope between All and Selected. Shortcuts are ignored in text fields,
+with Ctrl/Meta/Alt held, on auto-repeat, and while a nested dialog is on top.
+
 Bulk operations (import, the whole-lyrics modal, clearing) call
 `refreshAfterBulkEdit()`, which also clears the selection because the indices
 only mean something for the text they were picked on; shifts pass
@@ -510,6 +479,41 @@ clears it too (and moves the shift scope back to `All`): one component instance
 serves the next file, so a kept index would highlight an unrelated line. Line
 indices are the `{#each}` keys, so a reordered line rebuilds its row rather than
 reusing the wrong DOM.
+
+## Playback and streaming
+
+Playback uses a full-blob URL by default. The opt-in `rangeStreaming` setting
+makes `loadAudioFile()` request a path-scoped audio token and point the
+`<audio>` element at `/api/audio/stream?token=...`, so the browser can seek with
+byte ranges. Because a tag write replaces the file, `App.svelte` watches
+metadata writes in its fetch wrapper: in stream mode it pauses and unloads the
+player before a write that targets the playing file (or a folder containing it),
+then reloads the track at the captured position after a short quiet period. The
+setting is per browser in localStorage, like `enablePlayer`; the selection
+effect compares `audioFile.mode` with the setting so toggling it reloads the
+current track.
+
+Once the element has the track's metadata (`readyState >= 1`) it can seek
+itself: it aborts its own request and fetches the target from the same URL, so
+the source is never detached and no new token is minted. This covers a seek
+during the first chunk and a seek while a replacement load is still running.
+Detaching the source during an open request is what left Firefox rejecting
+later sources (B-53).
+
+Only with no playable source, or no metadata at all, does the player drop its
+source (which closes the request, exactly like a file switch) and report the
+target to `App.svelte` through the `onStreamSeekRequest` subscription. A
+callback is used instead of a DOM event so a bubbling event cannot re-enter
+`seekToTime`. The app mints a new token and replays the track from the new
+position, pausing if it was paused. Every load waits for `emptied` first,
+because a new `src` assigned while the old request is still being torn down is
+ignored; a seek before the metadata arrives is queued and applied by the
+`loadedmetadata` handler.
+
+The restart window (`reloading` / `restartInFlight` / `isRestartWindowOpen`) is
+bounded: an abort reported for the dropped request is ignored, but the same
+error after the window closes is the track's own failure and still reaches the
+app's once-only recovery.
 
 ## Tests
 

@@ -4,6 +4,7 @@ import {
   buildLrc,
   deleteLyricLines,
   findActiveLine,
+  findAdjacentTimedLine,
   insertLyricLine,
   isRealTimestamp,
   parseLrc,
@@ -243,6 +244,39 @@ describe("findActiveLine", () => {
     expect(findActiveLine(["[00:10.00]", "[00:10.00]", "[00:20.00]"], 10)).toBe(
       1,
     );
+  });
+});
+
+describe("findAdjacentTimedLine", () => {
+  const timestamps = [
+    TIMESTAMP_PLACEHOLDER,
+    "[00:10.00]",
+    TIMESTAMP_PLACEHOLDER,
+    "[00:20.00]",
+    TIMESTAMP_PLACEHOLDER,
+    "[00:30.00]",
+  ];
+
+  it("steps over placeholders in both directions", () => {
+    expect(findAdjacentTimedLine(timestamps, 1, 1)).toBe(3);
+    expect(findAdjacentTimedLine(timestamps, 3, -1)).toBe(1);
+  });
+
+  it("starts at the first timed line when there is no active line", () => {
+    expect(findAdjacentTimedLine(timestamps, -1, 1)).toBe(1);
+    expect(findAdjacentTimedLine(timestamps, -1, -1)).toBe(-1);
+  });
+
+  it("returns -1 at the ends", () => {
+    expect(findAdjacentTimedLine(timestamps, 1, -1)).toBe(-1);
+    expect(findAdjacentTimedLine(timestamps, 5, 1)).toBe(-1);
+    expect(findAdjacentTimedLine([], -1, 1)).toBe(-1);
+  });
+
+  it("skips lines that repeat the active timestamp", () => {
+    const repeated = ["[00:10.00]", "[00:10.00]", "[00:20.00]"];
+    expect(findAdjacentTimedLine(repeated, 1, 1)).toBe(2);
+    expect(findAdjacentTimedLine(repeated, 1, -1)).toBe(-1);
   });
 });
 

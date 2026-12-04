@@ -32,7 +32,7 @@ python -m pytest -q --cov=backend --cov-report=term-missing
 | Measurement                       | Tests | Line coverage | Statements | Missed |
 | --------------------------------- | ----: | ------------: | ---------: | -----: |
 | Baseline before the coverage work |   616 |           83% |       2583 |    437 |
-| Current (2026-10-25)              |   848 |           92% |       2591 |    206 |
+| Current (2026-12-05)              |   936 |           92% |       2843 |    234 |
 
 `config.py` is under-reported because its tests import the app in a subprocess.
 
@@ -40,9 +40,9 @@ Lowest-covered areas:
 
 | Area               |   Cover | Main gap                                          |
 | ------------------ | ------: | ------------------------------------------------- |
-| `config.py`        |     55% | parsed in a subprocess, so coverage cannot see it |
+| `config.py`        |     52% | parsed in a subprocess, so coverage cannot see it |
 | `routes/tags.py`   |     83% | per-endpoint validation and generic error exits   |
-| `logger_config.py` |     85% | fallback/error branches                           |
+| `logger_config.py` |     87% | fallback/error branches                           |
 | `paths.py`         |     90% | symlink and `commonpath` edge cases               |
 | `routes/text.py`   |     91% | stat and temp-file cleanup races                  |
 | `routes/logs.py`   |     91% | empty and undecodable log lines                   |
@@ -143,8 +143,8 @@ test. `src/test/setup.js` clears `localStorage` after every test.
 
 Tests live next to the code they cover: utilities in `src/utils/__tests__/`,
 components in `src/components/__tests__/`, stores in `src/stores/__tests__/`
-and the app shell in `src/__tests__/`. As of 2026-10-28 the suite has 41 files
-and 536 tests.
+and the app shell in `src/__tests__/`. As of 2026-12-05 the suite has 48 files
+and 862 tests.
 
 `npm run test:coverage` runs the suite with `@vitest/coverage-v8` and writes a
 text summary plus HTML and LCOV reports to `frontend/coverage/`. Coverage
@@ -153,19 +153,20 @@ covers `src/**/*.{js,svelte}` except the test files, the Vitest setup and the
 uploads the report as the `frontend-coverage` artifact for seven days. No
 threshold is enforced.
 
-Snapshot from 2026-10-28:
+Snapshot from 2026-12-05:
 
-| Area       | Lines | Statements | Main gap                                                                                       |
-| ---------- | ----: | ---------: | ---------------------------------------------------------------------------------------------- |
-| `App`      |   90% |        87% | player wiring, theme and resize branches                                                       |
-| components |   89% |        90% | `LRCEditor` import/shift paths (75%), `MetadataEditor` keyboard/folder paths, `TreeNode` menus |
-| stores     |  100% |        99% | defensive branches around the queue runtime                                                    |
-| utils      |   99% |        98% | defensive branches                                                                             |
-| all files  |   92% |        91% | branch coverage is 78%                                                                         |
+| Area       | Lines | Statements | Main gap |
+| ---------- | ----: | ---------: | -------- |
+| `App`      |   91% |        87% | player wiring, theme and resize branches |
+| components |   93% |        92% | `MetadataEditor` (89%), `TextEditor` (89%), `LogViewer` (90%) |
+| stores     |  100% |        98% | defensive queue-runtime branches |
+| utils      |   99% |        97% | defensive branches |
+| all files  |   94% |        92% | branch coverage is 79% |
 
-`LRCEditor.svelte` is the lowest-covered component at 75% lines / 70% branches;
-import/export, timestamp shifting, column editing and keyboard paths are the
-next test target.
+`MetadataEditor.svelte` is the lowest-covered component at 89% lines / 70%
+branches, followed by `TextEditor` (89%) and `LogViewer` (90%). `LRCEditor` is
+now at 90% lines / 80% branches; its remaining gaps are import/export, timestamp
+shifting and column editing.
 
 Covered areas:
 
@@ -216,7 +217,8 @@ Covered areas:
   `get-current-time` answers and exported controls;
   `HelpModal` tabs, version footer and close paths; `LogViewer` loading,
   filtering, clearing, export and auto-refresh; `LRCEditor` columns, timestamp
-  editing, live-time capture, import/export, shifting, keyboard shortcuts and
+  editing, live-time capture, import/export, shifting, keyboard shortcuts
+  (arrow-key jumps and playing-line nudges), follow and scope toggles and
   keeping the synced line in view while editing;
   `MetadataFetcher` addon loading and failures, search (Enter and addon
   switching), song/album previews, presets, cover upload variants and batch
@@ -268,4 +270,4 @@ Update this file when:
 - a new area becomes a known coverage gap.
 
 Keep the coverage snapshot and the open backlog current; do not add per-test
-history here. The coverage numbers were last measured on 2026-10-28.
+history here. The coverage numbers were last measured on 2026-12-05.

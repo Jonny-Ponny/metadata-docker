@@ -140,6 +140,12 @@ with or without timestamps, and clear all timestamps.
 | `Delete` | Delete selected item |
 | `Enter` | Apply current field changes |
 | `Esc` | Close modals / cancel rename |
+| `Space` | Play / pause (not while typing) |
+| `↑` / `↓` | Previous / next timestamp in the lyrics editor |
+| `←` / `→` | Shift the playing lyric line earlier / later |
+| `S` / `C` | Stamp the next / current line with playback time |
+| `F` | Toggle lyrics follow playback |
+| `A` | Toggle the lyrics shift scope |
 
 ## Configuration
 
