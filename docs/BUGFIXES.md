@@ -514,6 +514,26 @@ continue` (and keep the directory-level `PermissionError` handling).
       and keeps F2 working after a copy`, the same for a folder, and `keeps the
       selection and the keyboard on the same row when a fresh copy is dragged`.
 
+- [x] **B-55 (P2) A new folder showed the contents of a renamed or deleted
+      folder that had the same name.**
+      `stores/tree.store.js` caches folder children by path, but `handleRename`,
+      `handleDelete` and `handleMove` in `App.svelte` only refreshed the parent
+      folder. The cache entry for the vacated path survived, and the next
+      `/api/files/dir` reload attached it to whatever new entry took the name
+      (`loadDirectory` reuses `cache.get(entry.path)`), so creating a folder
+      called `A` after renaming the old `A` to `B` rendered the old files until
+      a full page refresh dropped the whole cache.
+      **Fix:** `invalidateDirectory()` (already present but unused in the app)
+      now drops the old and new paths in `handleRename`, the deleted path in
+      `handleDelete` and the source/destination paths in `handleMove`, before
+      the parent refresh. It also bumps a per-path load epoch and drops the
+      matching in-flight request, so a load that was already on its way cannot
+      repopulate an invalidated folder.
+      **Tests:** `frontend/src/__tests__/App.test.js` - `does not show a renamed
+      folder's files in a new folder with the same name`;
+      `frontend/src/stores/__tests__/tree.store.test.js` - `ignores a load that
+      was in flight when the folder was invalidated`.
+
 ## Lyrics editor
 
 - [x] **B-36 (P2) Synced-lyrics timestamps lagged behind the live playback position.**
@@ -714,3 +734,4 @@ silently.
 |      | `frontend/src/__tests__/App.test.js` - `seeks in place while the stream has data and restarts only when it has none` |
 |      | `frontend/src/__tests__/App.test.js` - `seeks in place while a freshly selected stream is still loading` |
 | B-54 | `test_audio_stream.py::test_stream_serves_a_range_when_if_none_match_matches`, `test_audio_stream.py::test_stream_serves_a_range_when_if_modified_since_matches` |
+| B-55 | `frontend/src/__tests__/App.test.js` - `does not show a renamed folder's files in a new folder with the same name`, `frontend/src/stores/__tests__/tree.store.test.js` - `ignores a load that was in flight when the folder was invalidated` |

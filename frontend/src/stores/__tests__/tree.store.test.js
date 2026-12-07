@@ -254,6 +254,36 @@ describe("invalidateDirectory", () => {
     expect(isDirectoryLoaded("")).toBe(true);
     expect([...get(childrenByPath).keys()]).toEqual([""]);
   });
+
+  it("ignores a load that was in flight when the folder was invalidated", async () => {
+    /** @type {(value: unknown) => void} */
+    let release = () => {};
+    fetchMock.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = resolve;
+        }),
+    );
+
+    const pending = loadDirectory("A");
+    invalidateDirectory("A");
+    release(
+      jsonResponse({
+        path: "A",
+        entries: [{ name: "a.mp3", type: "file", path: "A/a.mp3" }],
+      }),
+    );
+    await pending;
+
+    expect(isDirectoryLoaded("A")).toBe(false);
+
+    // The next expand asks the server again instead of joining the request
+    // that was already on its way when the entry was dropped.
+    stubFolder("A", []);
+    await loadDirectory("A");
+    expect(isDirectoryLoaded("A")).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe("folder summaries", () => {
