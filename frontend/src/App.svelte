@@ -42,6 +42,7 @@
     loadTree,
     loadDirectory,
     refreshDirectories,
+    invalidateDirectory,
     resetTree,
     parentPath,
     childPath,
@@ -2235,6 +2236,13 @@
       if (selectedFolder === oldPath) selectedFolder = data.newPath;
       if (selectedFile === oldPath) selectedFile = data.newPath;
 
+      // The cache is keyed by path, and the vacated name can be reused by a
+      // folder created later. Forget both ends of the rename before the
+      // parent reload, which would otherwise attach the old children to the
+      // new entry.
+      invalidateDirectory(oldPath);
+      invalidateDirectory(data.newPath);
+
       // Only the two folders involved changed; reloading the whole library
       // would throw away every other expansion.
       await refreshFolders(parentPath(oldPath), parentPath(data.newPath));
@@ -2269,6 +2277,10 @@
       if (expandedDirs.has(path)) {
         expandedDirs.delete(path);
       }
+
+      // A folder created later under the same name must not inherit the
+      // deleted folder's cached children.
+      invalidateDirectory(path);
 
       await refreshFolders(parentPath(path));
       toast.success("Deleted successfully");
@@ -2310,6 +2322,10 @@
       if (followCursor) setActiveRow(movedPath);
       if (selectedFile === sourcePath) selectedFile = movedPath;
       if (selectedFolder === sourcePath) selectedFolder = movedPath;
+      // The item left the source path and may have taken a name that was
+      // cached for an older item at the destination.
+      invalidateDirectory(sourcePath);
+      invalidateDirectory(movedPath);
       // Reload the source and the destination folders.
       await refreshFolders(parentPath(sourcePath), destFolderPath);
       if (followCursor) {

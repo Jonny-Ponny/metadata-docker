@@ -1864,6 +1864,104 @@ describe("App", () => {
       renamingPath.set(null);
     });
 
+    it("does not show a renamed folder's files in a new folder with the same name", async () => {
+      // The lazy tree caches children by path. Renaming A to B used to leave
+      // A's children in the cache, so a new empty folder that reused the name
+      // A rendered the files of the folder that was now called B.
+      /** @type {TreeItem[]} */
+      const tree = [
+        {
+          name: "A",
+          path: "A",
+          type: "directory",
+          children: [
+            {
+              name: "a.mp3",
+              path: "A/a.mp3",
+              type: "file",
+              file_type: "audio",
+              size: 10,
+            },
+          ],
+        },
+        {
+          name: "Zulu.flac",
+          path: "Zulu.flac",
+          type: "file",
+          file_type: "audio",
+          size: 40,
+        },
+      ];
+      useTree(tree);
+      apiOverrides["/api/rename"] = (
+        /** @type {{ body: string }} */ options,
+      ) => {
+        const { oldPath, newName } = JSON.parse(options.body);
+        const item = tree.find((entry) => entry.path === oldPath);
+        if (item) {
+          // Replace the children instead of mutating them: the mock serves
+          // these objects by reference, so editing them in place would also
+          // repath the stale cache entry this test is about.
+          item.children = item.children?.map((child) => ({
+            ...child,
+            path: `${newName}/${child.name}`,
+          }));
+          item.name = newName;
+          item.path = newName;
+        }
+        return makeResponse({ success: true, newPath: newName });
+      };
+
+      view = await renderAuthenticated();
+      await enterTree();
+      await pressKey("Home");
+      expect(cursorPath()).toBe("A");
+
+      // Load A's children: this is the cache entry the bug reused.
+      await pressKey("ArrowRight");
+      expect(await screen.findByText("a.mp3")).toBeTruthy();
+
+      // Rename A to B.
+      await fireEvent.keyDown(window, { key: "F2" });
+      let input = screen.getByDisplayValue("A");
+      await fireEvent.input(input, { target: { value: "B" } });
+      await fireEvent.keyDown(input, { key: "Enter" });
+      await waitFor(() => expect(callsTo("/api/rename")).toHaveLength(1));
+      expect(await screen.findByText("Renamed successfully")).toBeTruthy();
+
+      // Create a folder in the root and give it the vacated name A.
+      apiOverrides["/api/mkdir"] = () => {
+        tree.push({
+          name: "New Folder",
+          path: "New Folder",
+          type: "directory",
+          children: [],
+        });
+        return makeResponse({ path: "New Folder" });
+      };
+      await fireEvent.click(screen.getByRole("button", { name: "New Folder" }));
+      await waitFor(() => expect(cursorPath()).toBe("New Folder"));
+
+      await fireEvent.keyDown(window, { key: "F2" });
+      input = screen.getByDisplayValue("New Folder");
+      await fireEvent.input(input, { target: { value: "A" } });
+      await fireEvent.keyDown(input, { key: "Enter" });
+      await waitFor(() => expect(callsTo("/api/rename")).toHaveLength(2));
+      await waitFor(() =>
+        expect(
+          view.container.querySelector('[data-folder-path="A"]'),
+        ).toBeTruthy(),
+      );
+
+      // The new A is empty. Expanding it must not resurrect the files of the
+      // folder that is now called B from the cache entry for the old A.
+      await fireEvent.click(row("A"));
+      await tick();
+      const newFolder = row("A");
+      expect(newFolder.getAttribute("aria-expanded")).toBe("true");
+      expect(newFolder.parentElement?.querySelector(".file")).toBeNull();
+    });
+
     it("starts from the selection and clamps at both ends", async () => {
       useTree(keyboardTree());
       view = await renderAuthenticated();

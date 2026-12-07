@@ -89,6 +89,10 @@ export const folderSummaries = writable(new Map());
 // One promise per folder so concurrent expands share a request.
 /** @type {Map<string, Promise<void>>} */
 let inFlight = new Map();
+// Bumped when a folder's cached entry is dropped, so a request that was
+// already in flight for it cannot publish the pre-invalidation contents.
+/** @type {Map<string, number>} */
+let loadEpoch = new Map();
 // Bumped on every reset so a late response cannot repopulate a cleared cache.
 let generation = 0;
 
@@ -271,6 +275,7 @@ export function loadDirectory(path = "", { force = false } = {}) {
   if (pending) return pending;
 
   const requestGeneration = generation;
+  const requestEpoch = loadEpoch.get(key) || 0;
   const query = key ? `?path=${encodeURIComponent(key)}` : "";
   const request = fetch(`/api/files/dir${query}`, {
     headers: getAuthHeaders(),
@@ -290,8 +295,12 @@ export function loadDirectory(path = "", { force = false } = {}) {
       /** @type {DirectoryResponse} */
       const body = await response.json();
       // Ignore a response that belongs to a tree cleared meanwhile (logout, a
-      // full refresh).
-      if (requestGeneration !== generation) return;
+      // full refresh) or to a folder that was invalidated while loading.
+      if (
+        requestGeneration !== generation ||
+        (loadEpoch.get(key) || 0) !== requestEpoch
+      )
+        return;
 
       // Directory entries arrive without children. Reuse the children of a
       // folder that is still cached so a refresh does not collapse it.
@@ -432,7 +441,9 @@ function invalidateSummaries(path) {
 
 /**
  * Drop the children of a folder and its subtree so the next expand fetches
- * them again.
+ * them again. Call this whenever a mutation removes an item from its path
+ * (rename, move, delete): the cache is keyed by path, so a later item that
+ * reuses the name would otherwise inherit the old children.
  * @param {string} path
  */
 export function invalidateDirectory(path) {
@@ -441,17 +452,34 @@ export function invalidateDirectory(path) {
   /** @type {Map<string, TreeEntryLike[]>} */
   const next = new Map();
   for (const [existing, entries] of cache) {
-    if (existing === key || existing.startsWith(prefix)) continue;
+    if (existing === key || existing.startsWith(prefix)) {
+      forgetInFlight(existing);
+      continue;
+    }
     next.set(existing, entries);
   }
+  // A first load of `key` has no cache entry yet but can still be in flight.
+  forgetInFlight(key);
   invalidateSummaries(key);
   publish(next);
+}
+
+/**
+ * Make any request already in flight for a folder unable to publish, and let
+ * the next expand issue a fresh one instead of joining the stale request.
+ * @param {string} key
+ */
+function forgetInFlight(key) {
+  if (!inFlight.has(key)) return;
+  loadEpoch.set(key, (loadEpoch.get(key) || 0) + 1);
+  inFlight.delete(key);
 }
 
 /** Clear everything, for logout. */
 export function resetTree() {
   generation += 1;
   inFlight = new Map();
+  loadEpoch = new Map();
   summaryInFlight = new Map();
   summaryCache = new Map();
   folderSummaries.set(new Map());
