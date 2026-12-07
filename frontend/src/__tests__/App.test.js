@@ -3895,4 +3895,85 @@ describe("App", () => {
       ).toHaveLength(1),
     );
   });
+
+  it("loads a selected folder for the overview after its cache is dropped", async () => {
+    isAuthenticated.set(true);
+    // The overview reads the lazy cache, and only an expanded row loads a
+    // folder. Renaming (or moving) a collapsed folder drops its cache entry
+    // and leaves no row to reload it, so the overview used to report the
+    // folder as empty until it was expanded again.
+    /** @type {TreeItem[]} */
+    const tree = [
+      {
+        name: "A",
+        path: "A",
+        type: "directory",
+        children: [
+          {
+            name: "a.mp3",
+            path: "A/a.mp3",
+            type: "file",
+            file_type: "audio",
+            size: 10,
+          },
+        ],
+      },
+      {
+        name: "Zulu.flac",
+        path: "Zulu.flac",
+        type: "file",
+        file_type: "audio",
+        size: 40,
+      },
+    ];
+    useTree(tree);
+    apiOverrides["/api/rename"] = (/** @type {{ body: string }} */ options) => {
+      const { oldPath, newName } = JSON.parse(options.body);
+      const item = tree.find((entry) => entry.path === oldPath);
+      if (item) {
+        // Replace the children instead of mutating them, so the cache entry
+        // for the old path is not repathed in place.
+        item.children = item.children?.map((child) => ({
+          ...child,
+          path: `${newName}/${child.name}`,
+        }));
+        item.name = newName;
+        item.path = newName;
+      }
+      return makeResponse({ success: true, newPath: newName });
+    };
+    // The overview lists a file only when it has a missing field; give the
+    // renamed copy one so the assertion is about the file list, not a count.
+    apiOverrides[
+      `/api/metadata?path=${encodeURIComponent("B/a.mp3")}&includePicture=false`
+    ] = makeResponse({ ...metadata, title: "" });
+
+    const view = await renderAuthenticated();
+
+    // Select and expand A, then collapse it: the cache entry stays but no row
+    // is left to reload the folder when its path changes.
+    await fireEvent.click(node(view, "A"));
+    expect(await screen.findByText("a.mp3")).toBeTruthy();
+    await fireEvent.click(node(view, "A"));
+    await waitFor(() => expect(screen.queryByText("a.mp3")).toBeNull());
+
+    await fireEvent.keyDown(window, { key: "F2" });
+    const input = screen.getByDisplayValue("A");
+    await fireEvent.input(input, { target: { value: "B" } });
+    await fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(callsTo("/api/rename")).toHaveLength(1));
+    expect(await screen.findByText("Renamed successfully")).toBeTruthy();
+
+    await fireEvent.click(screen.getByTitle("Toggle folder metadata overview"));
+
+    // The renamed folder must be fetched and its file checked, rather than the
+    // overview reporting an empty folder.
+    expect(
+      await screen.findByText("1 of 1 files have missing fields"),
+    ).toBeTruthy();
+    expect(screen.getByText("a.mp3")).toBeTruthy();
+    expect(
+      screen.queryByText("All files have selected metadata fields"),
+    ).toBeNull();
+  });
 });

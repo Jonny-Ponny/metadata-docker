@@ -66,6 +66,17 @@ describe("FolderOverview", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("shows the loading state while the folder is still loading", () => {
+    const fetchMock = stubMetadata({});
+
+    render(FolderOverview, {
+      props: { folderPath: "folder", audioFiles: [], folderLoading: true },
+    });
+
+    expect(screen.getByText("Loading folder overview…")).toBeTruthy();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("lists the files with missing fields", async () => {
     const fetchMock = stubMetadata({
       "folder/a.mp3": { title: "A", picture: "data:image/png;base64,AAAA" },

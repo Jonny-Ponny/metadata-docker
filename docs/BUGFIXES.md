@@ -534,6 +534,25 @@ continue` (and keep the directory-level `PermissionError` handling).
       `frontend/src/stores/__tests__/tree.store.test.js` - `ignores a load that
       was in flight when the folder was invalidated`.
 
+- [x] **B-56 (P2) The folder overview reported an empty folder after a rename
+      or move left the selected folder unloaded.**
+      The direct overview list comes from the lazy cache (`directAudioFiles`
+      reads `$childrenByPath`), and only expanding a tree row loads a folder.
+      A folder that was selected, expanded and then collapsed had no cache
+      entry under its new path after a rename or move and no expanded row to
+      fetch it, so the overview showed "All files have selected metadata
+      fields" until the folder was expanded again. This is distinct from B-42,
+      which fixed the list not updating when a load was already in flight.
+      **Fix:** while the overview is open, `App.svelte` loads the selected
+      folder when its children are not cached and passes a `folderLoading`
+      flag to `FolderOverview`, which shows its loading state instead of the
+      empty summary until the fetch lands. The load is keyed to the selection,
+      so rename, move and any other unloaded selection are covered.
+      **Tests:** `frontend/src/__tests__/App.test.js` - `loads a selected folder
+      for the overview after its cache is dropped`;
+      `frontend/src/components/__tests__/FolderOverview.test.js` - `shows the
+      loading state while the folder is still loading`.
+
 ## Lyrics editor
 
 - [x] **B-36 (P2) Synced-lyrics timestamps lagged behind the live playback position.**
@@ -735,3 +754,4 @@ silently.
 |      | `frontend/src/__tests__/App.test.js` - `seeks in place while a freshly selected stream is still loading` |
 | B-54 | `test_audio_stream.py::test_stream_serves_a_range_when_if_none_match_matches`, `test_audio_stream.py::test_stream_serves_a_range_when_if_modified_since_matches` |
 | B-55 | `frontend/src/__tests__/App.test.js` - `does not show a renamed folder's files in a new folder with the same name`, `frontend/src/stores/__tests__/tree.store.test.js` - `ignores a load that was in flight when the folder was invalidated` |
+| B-56 | `frontend/src/__tests__/App.test.js` - `loads a selected folder for the overview after its cache is dropped`, `frontend/src/components/__tests__/FolderOverview.test.js` - `shows the loading state while the folder is still loading` |

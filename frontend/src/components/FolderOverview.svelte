@@ -24,10 +24,11 @@
    * @typedef {Object} Props
    * @property {string | null} [folderPath]
    * @property {OverviewAudioFile[]} [audioFiles]
+   * @property {boolean} [folderLoading] the folder's file list is still loading
    */
 
   /** @type {Props} */
-  let { folderPath, audioFiles } = $props();
+  let { folderPath, audioFiles, folderLoading = false } = $props();
 
   let files = $derived(
     /** @type {OverviewAudioFile[]} */ (
@@ -141,7 +142,7 @@
 </script>
 
 <div class="folder-overview">
-  {#if loading}
+  {#if folderLoading || loading}
     <div class="loading-state">Loading folder overview…</div>
   {:else if error}
     <div class="error-state">
