@@ -647,6 +647,35 @@
     };
   });
 
+  // The direct overview reads the lazy cache, and only an expanded tree row
+  // loads a folder. A selected folder that is collapsed — or whose path was
+  // just invalidated by a rename or move — therefore has nothing to fetch it,
+  // and the overview used to report it as empty. Fetch it while the overview
+  // is open; `directAudioFiles` updates when the response lands.
+  let directOverviewLoading = $state(false);
+
+  $effect(() => {
+    if (!showFolderOverview || !selectedFolder || $settings.recursiveOverview) {
+      directOverviewLoading = false;
+      return;
+    }
+    const folderPath = selectedFolder;
+    if ($childrenByPath.has(folderPath)) {
+      directOverviewLoading = false;
+      return;
+    }
+    directOverviewLoading = true;
+    loadDirectory(folderPath)
+      .catch((e) => {
+        // Keep the empty state instead of a spinner that never ends; the
+        // folder row can still be expanded to retry.
+        console.warn("Could not load the selected folder:", e);
+      })
+      .finally(() => {
+        if (selectedFolder === folderPath) directOverviewLoading = false;
+      });
+  });
+
   // ========== DRAG AND DROP HANDLERS ==========
   // Only `dragenter` arms the overlay; `dragover` merely keeps an active drag
   // alive. Firefox does not always deliver a balanced dragenter/dragleave pair
@@ -3223,6 +3252,7 @@
             <FolderOverview
               folderPath={selectedFolder}
               audioFiles={audioFilesInFolder}
+              folderLoading={directOverviewLoading}
             />
           {:else}
             <div class="empty-state">
