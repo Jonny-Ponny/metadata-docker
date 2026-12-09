@@ -14,6 +14,7 @@ import errors
 def error_app(monkeypatch):
     limit = 1024 * 1024
     monkeypatch.setattr(errors, "MAX_UPLOAD_BYTES", limit)
+    monkeypatch.setattr(errors, "REQUEST_BODY_BYTES", limit)
 
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = limit

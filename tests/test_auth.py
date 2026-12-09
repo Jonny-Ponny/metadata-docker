@@ -6,6 +6,7 @@ import jwt
 import pytest
 
 import auth
+import errors
 
 
 def _login(client, password):
@@ -201,6 +202,27 @@ def test_oversized_login_credentials_are_rejected(client):
         )
         assert response.status_code == 401
         assert response.get_json()["error"] == "Invalid credentials"
+
+
+def test_oversized_login_body_is_rejected_before_parsing(
+    client, app_module, monkeypatch
+):
+    """A hostile body must not be buffered up to the upload cap (B-57)."""
+    limit = 1024 * 1024
+    monkeypatch.setitem(app_module.app.config, "MAX_CONTENT_LENGTH", limit)
+    monkeypatch.setattr(errors, "REQUEST_BODY_BYTES", limit)
+
+    response = client.post(
+        "/api/login",
+        data=b'{"username":"' + b"a" * (limit + 1) + b'","password":"x"}',
+        content_type="application/json",
+    )
+
+    assert response.status_code == 413
+    assert response.is_json
+    assert response.get_json()["error"] == (
+        "The request is too large. The maximum size is 1 MiB."
+    )
 
 
 def test_login_requires_a_json_object(client):

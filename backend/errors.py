@@ -17,6 +17,7 @@ from config import (
     COVER_UPLOAD_BYTES,
     COVER_UPLOAD_PATHS,
     MAX_UPLOAD_BYTES,
+    REQUEST_BODY_BYTES,
     format_size,
 )
 from logger_config import log_error, log_warning
@@ -170,7 +171,7 @@ def handle_request_too_large(error):
         limit = MAX_UPLOAD_BYTES
         message = f'The uploaded file is too large. The maximum size is {format_size(limit)}.'
     else:
-        limit = MAX_UPLOAD_BYTES
+        limit = REQUEST_BODY_BYTES
         message = f'The request is too large. The maximum size is {format_size(limit)}.'
 
     log_warning(

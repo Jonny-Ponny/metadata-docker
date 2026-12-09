@@ -338,6 +338,51 @@ def test_oversized_upload_returns_json_413(
     )
 
 
+def test_upload_keeps_its_larger_body_limit(
+    client, auth_headers, music_root, app_module, monkeypatch
+):
+    """The small default for other routes must not shrink uploads (B-57)."""
+    request_limit = 1024 * 1024
+    upload_limit = 4 * 1024 * 1024
+    monkeypatch.setitem(app_module.app.config, "MAX_CONTENT_LENGTH", request_limit)
+    monkeypatch.setattr(app_module, "MAX_UPLOAD_BYTES", upload_limit)
+    monkeypatch.setattr(errors, "MAX_UPLOAD_BYTES", upload_limit)
+
+    payload = b"x" * (request_limit + 1024)
+    response = client.post(
+        "/api/upload",
+        headers=auth_headers,
+        data={
+            "file": (io.BytesIO(payload), "large.bin"),
+            "targetPath": "uploads",
+            "originalFilename": "large.bin",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.get_json()["success"] is True
+    assert (music_root / "uploads" / "large.bin").read_bytes() == payload
+
+
+def test_json_routes_use_the_small_body_limit(
+    client, auth_headers, app_module, monkeypatch
+):
+    """Authenticated JSON routes inherit the small default too (B-57)."""
+    limit = 1024 * 1024
+    monkeypatch.setitem(app_module.app.config, "MAX_CONTENT_LENGTH", limit)
+    monkeypatch.setattr(errors, "REQUEST_BODY_BYTES", limit)
+
+    response = client.post(
+        "/api/mkdir",
+        headers=auth_headers,
+        data=b'{"path":"' + b"a" * (limit + 1) + b'","name":"x"}',
+        content_type="application/json",
+    )
+
+    assert response.status_code == 413
+    assert response.is_json
+
+
 def test_oversized_cover_upload_returns_json_413(
     client, auth_headers, music_root, write_library_file, app_module, monkeypatch
 ):

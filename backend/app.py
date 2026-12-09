@@ -50,6 +50,7 @@ from config import (
     MUSIC_ROOT,
     PGID,
     PUID,
+    REQUEST_BODY_BYTES,
     STORAGE_HEADROOM_BYTES,
     TEXT_MAX_BYTES,
     TOKEN_EXPIRE_HOURS,
@@ -92,7 +93,8 @@ log_info(f'Music folder: {Path(MUSIC_ROOT).absolute()}')
 log_info(f'Log folder:{Path(LOG_DIR).absolute()}')
 log_info(
     f'Upload limit: {_format_size(MAX_UPLOAD_BYTES)} per request; '
-    f'cover images: {_format_size(COVER_UPLOAD_BYTES)}'
+    f'cover images: {_format_size(COVER_UPLOAD_BYTES)}; '
+    f'other requests: {_format_size(REQUEST_BODY_BYTES)}'
 )
 
 
@@ -108,17 +110,21 @@ def create_app(settings=None):
 # cache headers and the SPA fallback.
     app = Flask(__name__, static_folder=None)
     app.config['SECRET_KEY'] = JWT_SECRET_KEY
-    app.config['MAX_CONTENT_LENGTH'] = MAX_UPLOAD_BYTES
+    # Non-upload routes only accept a small body. Uploads raise this per
+    # request below so a hostile JSON body cannot be buffered into memory.
+    app.config['MAX_CONTENT_LENGTH'] = REQUEST_BODY_BYTES
     if settings:
         app.config.update(settings)
     register_error_handlers(app)
     register_blueprints(app)
 
     @app.before_request
-    def limit_cover_upload_size():
-        """Apply the smaller body limit to cover-art uploads."""
+    def limit_request_body():
+        """Give upload routes their larger body limit; keep the rest small."""
         if request.path in COVER_UPLOAD_PATHS:
             request.max_content_length = COVER_UPLOAD_BYTES
+        elif request.path == '/api/upload':
+            request.max_content_length = MAX_UPLOAD_BYTES
 
     # The handler, token scopes and the rate limiter live in auth.py so that
     # module never has to import this one.
