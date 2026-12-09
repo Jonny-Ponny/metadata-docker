@@ -111,6 +111,23 @@ continue` (and keep the directory-level `PermissionError` handling).
       **Test:** monkeypatch `os.stat` to raise `FileNotFoundError` for one entry;
       `/api/files` returns 200 and omits that entry.
 
+- [x] **B-57 (P1) The 4 GiB upload cap applied to every route, including login.**
+      `create_app()` set one `MAX_CONTENT_LENGTH = MAX_UPLOAD_BYTES` (default
+      4096 MiB) for the whole app and only shrank it for cover art. `login()`
+      (`auth.py:165`) then called `request.get_json()`, so an unauthenticated
+      `POST /api/login` with a multi-gigabyte JSON body was buffered in memory
+      (Werkzeug keeps the raw bytes, the decoded string and the parsed objects,
+      roughly 3x the body size) before any credential check. One request could
+      exhaust the container.
+      **Fix:** `REQUEST_BODY_BYTES` (8 MiB) is the app-wide default for login and
+      JSON routes; `limit_request_body()` in `app.py` raises
+      `request.max_content_length` only for `/api/upload` (`MAX_UPLOAD_BYTES`)
+      and the cover-art routes (`COVER_UPLOAD_BYTES`). The 413 handler reports
+      the matching limit.
+      **Tests:** `test_auth.py::test_oversized_login_body_is_rejected_before_parsing`,
+      `test_security.py::test_json_routes_use_the_small_body_limit` and
+      `test_security.py::test_upload_keeps_its_larger_body_limit`.
+
 ## Metadata and file operations
 
 - [x] **B-12 (P1) Deleting a field from a missing file returns 500, not 404.**
@@ -755,3 +772,4 @@ silently.
 | B-54 | `test_audio_stream.py::test_stream_serves_a_range_when_if_none_match_matches`, `test_audio_stream.py::test_stream_serves_a_range_when_if_modified_since_matches` |
 | B-55 | `frontend/src/__tests__/App.test.js` - `does not show a renamed folder's files in a new folder with the same name`, `frontend/src/stores/__tests__/tree.store.test.js` - `ignores a load that was in flight when the folder was invalidated` |
 | B-56 | `frontend/src/__tests__/App.test.js` - `loads a selected folder for the overview after its cache is dropped`, `frontend/src/components/__tests__/FolderOverview.test.js` - `shows the loading state while the folder is still loading` |
+| B-57 | `test_auth.py::test_oversized_login_body_is_rejected_before_parsing`, `test_security.py::test_json_routes_use_the_small_body_limit`, `test_security.py::test_upload_keeps_its_larger_body_limit`, `test_config.py::test_non_upload_requests_use_a_small_default_body_limit` |
