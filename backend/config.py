@@ -148,6 +148,12 @@ TOKEN_EXPIRE_HOURS = _env_int('TOKEN_EXPIRE_HOURS', 12)
 # per file, so this caps a single file rather than the whole library.
 MAX_UPLOAD_BYTES = _env_size_mib('MAX_UPLOAD_MB', 4096)
 COVER_UPLOAD_BYTES = 20 * 1024 * 1024
+# Everything that is not an upload gets this small cap. Login, JSON metadata
+# and file-operation bodies are tiny, and Werkzeug buffers a JSON body in
+# memory before the route can validate it. Applying the multi-gigabyte upload
+# cap to every route would let one crafted request exhaust the container.
+# `app.py` raises the limit per route for uploads and cover art.
+REQUEST_BODY_BYTES = 8 * 1024 * 1024
 # Text files (lyrics, notes) are edited in the browser, so keep them small
 # enough to read and write in one request.
 TEXT_MAX_BYTES = 1024 * 1024

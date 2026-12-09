@@ -126,9 +126,11 @@ See [docs/ADDONS.md](docs/ADDONS.md) for the addon interface.
 
 ## Uploads and data safety
 
-- `MAX_UPLOAD_MB` (default 4096) bounds one request, i.e. one file, with a JSON
-  `413`; cover-art routes have a separate 20 MiB cap. Text files are capped at
-  1 MiB for reads and writes.
+- `MAX_UPLOAD_MB` (default 4096) bounds one upload request, i.e. one file, with
+  a JSON `413`; cover-art routes have a separate 20 MiB cap. Every other route
+  accepts at most 8 MiB, so a hostile JSON body (for example on `/api/login`)
+  cannot be buffered up to the upload cap. Text files are capped at 1 MiB for
+  reads and writes.
 - Uploads write a hidden `.upload-*.part` file and claim the destination with an
   atomic `os.link()`, so concurrent uploads cannot overwrite each other and an
   interrupted save leaves no truncated track in the tree.

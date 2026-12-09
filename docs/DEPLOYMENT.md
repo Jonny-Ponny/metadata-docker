@@ -176,8 +176,10 @@ is locked for 15 minutes.
 
 Uploads are one request per file, so `MAX_UPLOAD_MB` caps a single file, not a
 drop. Dragging a 50 GB folder still works as long as every file is under the
-cap. If a reverse proxy sits in front of the app, its request-body limit must be
-at least as large.
+cap. Every other request is capped at 8 MiB before its body is read, so the
+large upload limit is never applied to login or JSON endpoints. If a reverse
+proxy sits in front of the app, its request-body limit must be at least as large
+as `MAX_UPLOAD_MB`.
 
 The client checks free space in `/music` and in the container's temp directory
 (the spooled request bodies live there) before sending anything, reports byte

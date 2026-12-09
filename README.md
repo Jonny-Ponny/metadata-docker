@@ -163,8 +163,9 @@ with or without timestamps, and clear all timestamps.
 | `DISABLE_VERSION_CHECK` | Skip the GitHub release check. | `False` |
 
 Uploads are capped per request, not per library: a 50 GB folder works as long
-as each file is under `MAX_UPLOAD_MB`. A file with the same name and size is
-skipped on re-upload; a different size is saved as `name (1).ext`. See
+as each file is under `MAX_UPLOAD_MB`. Every other request is capped at 8 MiB.
+A file with the same name and size is skipped on re-upload; a different size is
+saved as `name (1).ext`. See
 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for password hashes, proxy body
 limits, the update check and every remaining variable.
 

@@ -107,6 +107,16 @@ def test_installed_flask_supports_per_request_upload_limits():
     assert tuple(int(part) for part in match.groups()) >= (3, 1)
 
 
+def test_non_upload_requests_use_a_small_default_body_limit(app_module):
+    """The upload cap must not be the app-wide default (B-57)."""
+    assert app_module.REQUEST_BODY_BYTES <= 8 * 1024 * 1024
+    assert app_module.REQUEST_BODY_BYTES < app_module.MAX_UPLOAD_BYTES
+    assert (
+        app_module.app.config["MAX_CONTENT_LENGTH"]
+        == app_module.REQUEST_BODY_BYTES
+    )
+
+
 def test_invalid_password_hash_generates_a_temporary_password(
     app_module, tmp_path
 ):
