@@ -133,3 +133,54 @@ def test_sylt_timestamps_carry_into_the_next_minute(timestamp, expected):
 
 def test_sylt_timestamp_with_a_sample_rate():
     assert tag_backends.format_sylt_timestamp(22050, 44100) == "[00:00.50]"
+
+
+@pytest.mark.parametrize(
+    "version,layer,expected",
+    [
+        (1, 1, 384),
+        (1, 2, 1152),
+        (1, 3, 1152),
+        (2, 2, 1152),
+        (2, 3, 576),
+        (2.5, 3, 576),
+        (None, 3, None),
+        (1, None, None),
+    ],
+)
+def test_mpeg_samples_per_frame(version, layer, expected):
+    assert tag_backends.mpeg_samples_per_frame(version, layer) == expected
+
+
+class FakeSylt:
+    def __init__(self, text, timestamp_format):
+        self.text = text
+        self.format = timestamp_format
+
+
+def test_sylt_mpeg_frame_timestamps_use_the_audio_frame_duration():
+    frame = FakeSylt([("First", 10), ("Second", 25)], 1)
+
+    lyrics = tag_backends.extract_sylt_text(
+        frame, 8000, mpeg_version=2.5, mpeg_layer=3
+    )
+
+    assert lyrics == "[00:00.72] First\n[00:01.80] Second"
+
+
+def test_sylt_millisecond_timestamps_are_not_scaled():
+    frame = FakeSylt([("First", 720)], 2)
+
+    lyrics = tag_backends.extract_sylt_text(
+        frame, 8000, mpeg_version=2.5, mpeg_layer=3
+    )
+
+    assert lyrics == "[00:00.72] First"
+
+
+def test_sylt_mpeg_frames_fall_back_to_sample_offsets_without_mpeg_info():
+    frame = FakeSylt([("First", 8000)], 1)
+
+    lyrics = tag_backends.extract_sylt_text(frame, 8000)
+
+    assert lyrics == "[00:01.00] First"
