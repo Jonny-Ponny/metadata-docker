@@ -229,6 +229,17 @@ continue` (and keep the directory-level `PermissionError` handling).
       before formatting. Document the supported subset in the docstring.
       **Test:** table-driven cases including boundary `59.999`, `60.0`, `[1:02.5]`.
 
+- [x] **B-58 (P1) SYLT timestamps in MPEG-frame format were read as sample offsets.**
+      `extract_sylt_text()` divided every non-millisecond timestamp by the
+      sample rate, but ID3 `format=1` values count MPEG audio frames (384, 576
+      or 1152 samples each). Synced lyrics from such files started at the
+      beginning of the track.
+      **Fix:** read the MPEG version and layer, convert frame counts to
+      milliseconds, and leave `format=2` untouched. Writes still use absolute
+      milliseconds.
+      **Test:** `test_tag_backends.py::test_sylt_mpeg_frame_timestamps_use_the_audio_frame_duration`,
+      `test_metadata.py::test_mpeg_frame_sylt_timestamps_are_read_as_milliseconds`.
+
 ## Addons and miscellaneous
 
 - [x] **B-24 (P2) Addon GitHub links allow `http://` and credentials.**
@@ -773,3 +784,4 @@ silently.
 | B-55 | `frontend/src/__tests__/App.test.js` - `does not show a renamed folder's files in a new folder with the same name`, `frontend/src/stores/__tests__/tree.store.test.js` - `ignores a load that was in flight when the folder was invalidated` |
 | B-56 | `frontend/src/__tests__/App.test.js` - `loads a selected folder for the overview after its cache is dropped`, `frontend/src/components/__tests__/FolderOverview.test.js` - `shows the loading state while the folder is still loading` |
 | B-57 | `test_auth.py::test_oversized_login_body_is_rejected_before_parsing`, `test_security.py::test_json_routes_use_the_small_body_limit`, `test_security.py::test_upload_keeps_its_larger_body_limit`, `test_config.py::test_non_upload_requests_use_a_small_default_body_limit` |
+| B-58 | `test_tag_backends.py::test_sylt_mpeg_frame_timestamps_use_the_audio_frame_duration`, `test_metadata.py::test_mpeg_frame_sylt_timestamps_are_read_as_milliseconds` |

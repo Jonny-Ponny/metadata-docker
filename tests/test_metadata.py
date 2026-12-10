@@ -5,7 +5,7 @@ import base64
 import pytest
 from mutagen import File
 from mutagen.flac import Picture
-from mutagen.id3 import TPE1, Encoding
+from mutagen.id3 import SYLT, TPE1, Encoding
 
 from formats import FORMATS, SUPPORTED_EXTENSIONS
 from metadata_extractor import extract_metadata, read_only_metadata
@@ -351,3 +351,25 @@ def test_synced_lyrics_are_only_stored_as_sylt_for_id3(audio_file):
     vorbis_file = audio_file(".ogg")
     assert update_file_metadata(vorbis_file, "lyrics", lrc)
     assert extract_metadata(vorbis_file)["lyrics"] == lrc
+
+
+def test_mpeg_frame_sylt_timestamps_are_read_as_milliseconds(audio_file):
+    """SYLT format=1 timestamps are MPEG frames, not sample offsets."""
+    path = audio_file(".mp3")
+    audio = File(path)
+    if audio.tags is None:
+        audio.add_tags()
+    audio.tags.add(SYLT(
+        encoding=Encoding.UTF8,
+        lang="eng",
+        format=1,
+        type=1,
+        desc="",
+        text=[("First", 10), ("Second", 25)],
+    ))
+    audio.save()
+
+    # The fixture is MPEG 2.5 layer III at 8 kHz: 576 samples per frame.
+    assert extract_metadata(path)["lyrics"] == (
+        "[00:00.72] First\n[00:01.80] Second"
+    )

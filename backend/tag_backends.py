@@ -183,15 +183,42 @@ def format_sylt_timestamp(timestamp, sample_rate=None):
     return f"[{minutes:02d}:{remainder / 100:05.2f}]"
 
 
-def extract_sylt_text(sylt_frame, sample_rate):
-    """Extract synchronized lyrics from a SYLT frame in LRC format."""
+def mpeg_samples_per_frame(version, layer):
+    """Return the samples in one MPEG audio frame, or None for non-MPEG audio.
+
+    SYLT ``format=1`` timestamps count MPEG frames, whose duration depends on
+    both the MPEG version and the layer. The sample rate alone is not enough.
+    """
+    if version is None or layer is None:
+        return None
+    if layer == 1:
+        return 384
+    if version == 1 or layer == 2:
+        return 1152
+    return 576
+
+
+def extract_sylt_text(sylt_frame, sample_rate, mpeg_version=None, mpeg_layer=None):
+    """Extract synchronized lyrics from a SYLT frame in LRC format.
+
+    ``format=2`` timestamps are absolute milliseconds. ``format=1`` values are
+    MPEG audio frame counts, so they need the stream's frame duration; without
+    MPEG information the old sample-offset fallback is kept for WAV/AIFF.
+    """
     if not sylt_frame or not hasattr(sylt_frame, 'text'):
         return ''
 
+    timestamp_format = getattr(sylt_frame, 'format', 1)
+    samples_per_frame = mpeg_samples_per_frame(mpeg_version, mpeg_layer)
+
     lines = []
     for text, timestamp in sylt_frame.text:
-        if getattr(sylt_frame, 'format', 1) == 2:
+        if timestamp_format == 2:
             timestamp_str = format_sylt_timestamp(timestamp)
+        elif samples_per_frame and sample_rate:
+            timestamp_str = format_sylt_timestamp(
+                timestamp * samples_per_frame * 1000 / sample_rate
+            )
         else:
             timestamp_str = format_sylt_timestamp(timestamp, sample_rate)
         lines.append(f"{timestamp_str} {text}")
@@ -338,7 +365,10 @@ class Id3Backend(TagBackend):
         if tags is None:
             return
 
-        sample_rate = getattr(getattr(audio, 'info', None), 'sample_rate', 44100)
+        info = getattr(audio, 'info', None)
+        sample_rate = getattr(info, 'sample_rate', 44100)
+        mpeg_version = getattr(info, 'version', None)
+        mpeg_layer = getattr(info, 'layer', None)
 
         for key in tags.keys():
             for frame in tags.getall(key):
@@ -357,7 +387,9 @@ class Id3Backend(TagBackend):
                     continue
 
                 if isinstance(frame, SYLT):
-                    lyrics = extract_sylt_text(frame, sample_rate)
+                    lyrics = extract_sylt_text(
+                        frame, sample_rate, mpeg_version, mpeg_layer
+                    )
                     if lyrics:
                         result['lyrics'] = lyrics
                     continue
