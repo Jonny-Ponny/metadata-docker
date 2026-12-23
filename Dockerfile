@@ -8,7 +8,7 @@
 # linux/arm/v7 image, so the builder stays on 22 (still armv7-capable and
 # supported until April 2027); the final stage keeps targeting armv7. The
 # Dependabot config ignores Node 23+ updates for this reason.
-FROM --platform=$BUILDPLATFORM node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS frontend-builder
+FROM --platform=$BUILDPLATFORM node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS frontend-builder
 WORKDIR /app/frontend
 
 # Install from the lockfile so the image matches CI and the repository
@@ -20,7 +20,7 @@ COPY frontend/ .
 RUN npm run build
 
 # ---- Stage 2: Build the Flask backend and include frontend ----
-FROM python:3.15-alpine@sha256:0f9552bb28711333da16915ec146f5e6bb44a7fdac9ced15dc17c2e0206346dd
+FROM python:3.15-alpine@sha256:13776e2caf0d34b5e76aedb7cec8682d4912b694e2cfda15ec7391124c1d211b
 WORKDIR /app
 
 # Install shadow (for user/group management) and gosu
