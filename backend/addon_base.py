@@ -1,6 +1,6 @@
 # addon_base.py
 from abc import ABC
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List
 
 # Optional display-only key addons may return in search results and fetched
 # metadata. The UI shows it but never writes it to a tag.
