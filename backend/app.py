@@ -4,56 +4,32 @@ import os
 # entrypoint reach helpers such as ``safe_path`` and ``plugin_manager`` through
 # this module. Route code imports its own dependencies directly.
 from auth import (
-    LOGIN_LOCKOUT_SECONDS,
-    LOGIN_MAX_ATTEMPTS,
-    TOKEN_SCOPE_DOWNLOAD,
-    TOKEN_SCOPE_SESSION,
     login as auth_login,
-    reset_rate_limiter,
     token_required,
 )
 from routes import register_blueprints
-from routes.addons import _addon_github_url, plugin_manager
-from routes.system import (
-    _compare_versions,
-    _version_cache,
-    get_version_info,
-)
 from errors import register_error_handlers
-from library import build_tree as _build_tree, natural_key
+from library import build_tree as _build_tree
 from paths import (
     generated_rename_path,
     is_library_root,
-    is_within as _is_within,
     safe_path as resolve_safe_path,
 )
 from pathlib import Path
 
 from flask import Flask, jsonify, request, send_from_directory
-from logger_config import log_info, log_error, log_warning, LOG_DIR
+from logger_config import log_info, LOG_DIR
 
 from config import (
-    APP_GIT_SHA,
-    APP_VERSION,
-    AUTH_PASSWORD,
-    AUTH_PASSWORD_HASH,
-    AUTH_USERNAME,
-    CACHE_TTL_SECONDS,
     COVER_UPLOAD_BYTES,
     COVER_UPLOAD_PATHS,
     DEBUG,
-    DISABLE_VERSION_CHECK,
-    GITHUB_REPO_NAME,
-    GITHUB_REPO_OWNER,
     JWT_SECRET_KEY,
     MAX_UPLOAD_BYTES,
     MUSIC_ROOT,
     PGID,
     PUID,
     REQUEST_BODY_BYTES,
-    STORAGE_HEADROOM_BYTES,
-    TEXT_MAX_BYTES,
-    TOKEN_EXPIRE_HOURS,
     format_size as _format_size,
 )
 
